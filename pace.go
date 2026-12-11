@@ -244,6 +244,9 @@ func attachPace(doc *usageDocument, history *paceHistory, minSpan time.Duration)
 		account := &doc.Accounts[i]
 		for j := range account.Groups {
 			group := &account.Groups[j]
+			if group.Stale {
+				continue
+			}
 			group.Pace = history.pace(account.AuthIndex, group.ID, minSpan)
 		}
 	}

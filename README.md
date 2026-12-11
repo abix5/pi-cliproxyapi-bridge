@@ -107,6 +107,18 @@ unmigrated client sees no change.
 **v2** adds a `cache` section (`updatedAt`, `stale`, `ttlMs`) and a `client`
 section (`keyHint`).
 
+v2 also keeps quota through a failed read. When the quota read of an account
+fails (provider error, timeout, or no windows) after a good read, the account
+keeps the groups of that good read and gets `stale: true`, `lastGoodAt` (time
+of the good read), `staleSince` (first failed read after it), and `error` (the
+failure). Each of those groups has `stale: true`. A group whose `resetTime`
+has passed also gets `stale: true`; its `resetTime` stays. All these fields
+are omitted while reads succeed. The last good read is kept in memory only,
+for at most `last_good_max_age_seconds` (default one day), and is dropped when
+the account leaves auth-files or the plugin config changes. A first failed
+read stays an error with no groups. v1 does not get these groups or fields: a
+failed read there is an error with no groups, as before.
+
 `usage` on v2 also carries `models`: per-provider, per-model token totals
 (`input`, `output`, `reasoning`, `cached`, `total`) collected from the proxy's
 `usage.handle` records. The totals count up from plugin load, so a client diffs
@@ -444,6 +456,7 @@ Leave `advanced` empty unless a URL, secret source, or cache TTL must differ:
 | `cpam_admin_key_env` / `cpam_admin_key_file` | unset |
 | `usage_ttl_seconds` | `120` |
 | `capabilities_ttl_seconds` | `300` |
+| `last_good_max_age_seconds` | `86400` (how long a last good quota read is served while reads fail; negative turns it off) |
 | `xai_client_version` | `1.0.13` (sent as `x-grok-client-version`) |
 | `pace_lookback_minutes` | `60` (quota history the burn rate is fitted over) |
 | `pace_min_minutes` | `15` (shortest history a `pace` is published for; capped at the lookback) |

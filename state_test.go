@@ -19,7 +19,8 @@ func installState(t *testing.T, cfg pluginConfig) *pluginState {
 // newStateLike pairs cfg with the current generation's caches, for tests that
 // tweak the config after installing it.
 func newStateLike(cfg pluginConfig) *pluginState {
-	return &pluginState{cfg: cfg, cache: currentState().cache}
+	cur := currentState()
+	return &pluginState{cfg: cfg, cache: cur.cache, lastGood: cur.lastGood}
 }
 
 // A reconfiguration swaps config and caches together: a reader never sees the
