@@ -280,7 +280,7 @@ not have carries a null percent and is omitted rather than reported as full.
 | --- | --- |
 | `claude` | from the `limits` array (see above) |
 | `codex` | `primary-window`, `secondary-window` |
-| `antigravity` | `pro-models`, `flash-models`, `thinking-models`, `other-models` |
+| `antigravity` | `pro-models`, `flash-models`, `thinking-models`, `other-models`, `seven-day` ("7d Weekly") |
 | `github-copilot` | `premium-requests` |
 | `xai` | `seven-day` ("7d Weekly") |
 
@@ -308,6 +308,21 @@ of the current weekly period.
 
 Grok rejects clients it considers too old; raise `xai_client_version` in the
 advanced JSON if the billing read starts returning `426`.
+
+### Antigravity weekly quota
+
+`fetchAvailableModels` returns only 5-hour per-model windows (`flash-models`,
+`other-models`, etc.). Alongside those per-model groups, the plugin calls
+`POST https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary`
+through `/api-call` with `$TOKEN$` and folds its `weekly` buckets (such as
+`gemini-weekly` and `3p-weekly`) into a `seven-day` ("7d Weekly") group whose
+`remainingFraction` is the lowest weekly bucket remaining (with individual
+weekly buckets preserved in `models[]`). An omitted `remainingFraction` with a
+non-empty `resetTime` is treated as `0` (exhausted).
+
+Google gates first-party Gemini weekly buckets behind an `antigravity/cli/<ver>`
+(or `antigravity/hub/<ver>`) `User-Agent`; raise `antigravity_user_agent` in the
+advanced JSON if the summary read stops returning Gemini weekly buckets.
 
 ### When a provider changes shape
 
@@ -445,6 +460,7 @@ Leave `advanced` empty unless a URL, secret source, or cache TTL must differ:
 | `usage_ttl_seconds` | `120` |
 | `capabilities_ttl_seconds` | `300` |
 | `xai_client_version` | `1.0.13` (sent as `x-grok-client-version`) |
+| `antigravity_user_agent` | `antigravity/cli/1.5.29` (sent as `User-Agent` on `retrieveUserQuotaSummary`) |
 | `pace_lookback_minutes` | `60` (quota history the burn rate is fitted over) |
 | `pace_min_minutes` | `15` (shortest history a `pace` is published for; capped at the lookback) |
 | `aliases` | built-in family aliases; adds, overrides, or (with `""`) disables one |
