@@ -149,10 +149,18 @@ type pluginState struct {
 	err error
 	// cache holds the rendered usage and well-known documents.
 	cache *ttlCache
+	// lastGood holds the last good quota groups per account for this
+	// configuration generation.
+	lastGood *lastGoodStore
 }
 
 func newPluginState(cfg pluginConfig, err error) *pluginState {
-	return &pluginState{cfg: cfg, err: err, cache: newTTLCache()}
+	return &pluginState{
+		cfg:      cfg,
+		err:      err,
+		cache:    newTTLCache(),
+		lastGood: newLastGoodStore(),
+	}
 }
 
 var (
@@ -557,7 +565,9 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 }
 
 // usageBuilder reads the upstream quota document; tests wrap it.
-var usageBuilder = buildUsage
+var usageBuilder = func(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
+	return buildUsageWith(ctx, cfg, currentState().lastGood, time.Now())
+}
 
 // usageExtras carries what contract v2 attaches per request, outside the
 // shared cache.
@@ -579,13 +589,14 @@ type usageExtras struct {
 // authenticated client hint and the per-window pace.
 func shapeForContract(encoded []byte, contract int, client authenticatedClient, storedAt time.Time, ttl time.Duration, extras usageExtras) []byte {
 	if contract < contractLatest {
-		return encoded
+		return withoutLastGood(encoded)
 	}
 
 	var doc usageDocument
 	if err := json.Unmarshal(encoded, &doc); err != nil {
 		return encoded
 	}
+	markPassedResets(&doc, time.Now())
 	doc.Client = &clientIdentity{KeyHint: client.KeyHint}
 	doc.Models = tokenModelSnapshot()
 	doc.Cache = &cacheInfo{
