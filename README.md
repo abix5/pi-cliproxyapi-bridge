@@ -329,8 +329,12 @@ For each attempted account the plugin calls
 through `/api-call` with `$TOKEN$` and folds its `weekly` buckets (such as
 `gemini-weekly` and `3p-weekly`) into a `seven-day` ("7d Weekly") group whose
 `remainingFraction` is the lowest weekly bucket remaining (with individual
-weekly buckets preserved in `models[]`). An omitted `remainingFraction` with a
-non-empty `resetTime` is treated as `0` (exhausted).
+weekly buckets preserved in `models[]`). For equal fractions the earliest
+known reset instant wins, then the stable bucket ID if available. The fraction
+and reset always come from the same bucket. Explicit fractions are clamped to
+`[0, 1]`; an invalid reset is unknown. An omitted `remainingFraction` means
+`0` (exhausted) only with a valid RFC 3339 `resetTime`; otherwise the bucket
+is ignored.
 
 Google gates first-party Gemini weekly buckets behind an `antigravity/cli/<ver>`
 (or `antigravity/hub/<ver>`) `User-Agent`; raise `antigravity_user_agent` in the

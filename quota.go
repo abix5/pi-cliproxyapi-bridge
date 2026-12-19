@@ -700,14 +700,32 @@ func fetchAntigravityWeeklySummary(ctx context.Context, cfg pluginConfig, authIn
 	return &group, nil
 }
 
+type weeklyBucket struct {
+	quotaModel
+	bucketID string // upstream identity, never a synthesized display label
+	resetAt  time.Time
+}
+
+func (b weeklyBucket) limitsBefore(other weeklyBucket) bool {
+	if b.RemainingFraction != other.RemainingFraction {
+		return b.RemainingFraction < other.RemainingFraction
+	}
+	if (b.ResetTime == "") != (other.ResetTime == "") {
+		return b.ResetTime != ""
+	}
+	if !b.resetAt.Equal(other.resetAt) {
+		return b.resetAt.Before(other.resetAt)
+	}
+	return b.bucketID != "" && other.bucketID != "" && b.bucketID < other.bucketID
+}
+
 // antigravityWeeklyGroup folds all weekly buckets from retrieveUserQuotaSummary
 // (such as gemini-weekly and 3p-weekly) into one "seven-day" group whose
 // remainingFraction is the lowest weekly bucket remaining. Individual weekly
 // buckets are preserved in Models.
 func antigravityWeeklyGroup(payload antigravitySummaryPayload) (quotaGroup, bool) {
 	var models []quotaModel
-	lowest := 1.0
-	resetTime := ""
+	var limiting weeklyBucket
 
 	for _, grp := range payload.Groups {
 		for _, bucket := range grp.Buckets {
@@ -718,6 +736,10 @@ func antigravityWeeklyGroup(payload antigravitySummaryPayload) (quotaGroup, bool
 			}
 
 			reset := strings.TrimSpace(bucket.ResetTime)
+			resetAt, err := time.Parse(time.RFC3339Nano, reset)
+			if err != nil {
+				reset = ""
+			}
 			var remaining float64
 			if bucket.RemainingFraction != nil {
 				remaining = clampFraction(*bucket.RemainingFraction)
@@ -730,18 +752,12 @@ func antigravityWeeklyGroup(payload antigravitySummaryPayload) (quotaGroup, bool
 
 			id := firstNonEmpty(bucketID, strings.ToLower(strings.ReplaceAll(strings.TrimSpace(grp.DisplayName), " ", "-")))
 			display := firstNonEmpty(strings.TrimSpace(grp.DisplayName), strings.TrimSpace(bucket.DisplayName), id)
-			models = append(models, quotaModel{
-				ID:                id,
-				DisplayName:       display,
-				RemainingFraction: remaining,
-				ResetTime:         reset,
-			})
-			if len(models) == 1 || remaining < lowest {
-				lowest = remaining
-				resetTime = reset
-			} else if remaining == lowest && reset != "" && (resetTime == "" || reset < resetTime) {
-				resetTime = reset
+			row := quotaModel{ID: id, DisplayName: display, RemainingFraction: remaining, ResetTime: reset}
+			candidate := weeklyBucket{quotaModel: row, bucketID: bucketID, resetAt: resetAt}
+			if len(models) == 0 || candidate.limitsBefore(limiting) {
+				limiting = candidate
 			}
+			models = append(models, row)
 		}
 	}
 
@@ -751,8 +767,8 @@ func antigravityWeeklyGroup(payload antigravitySummaryPayload) (quotaGroup, bool
 	return quotaGroup{
 		ID:                "seven-day",
 		Label:             "7d Weekly",
-		RemainingFraction: lowest,
-		ResetTime:         resetTime,
+		RemainingFraction: limiting.RemainingFraction,
+		ResetTime:         limiting.ResetTime,
 		Models:            models,
 	}, true
 }
