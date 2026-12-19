@@ -290,3 +290,81 @@ func TestWeeklyMixedContractFlightAndReplacement(t *testing.T) {
 		}
 	})
 }
+
+func TestWeeklyPassthrough(t *testing.T) {
+	for _, base := range []string{"direct", "fallback"} {
+		for _, tc := range []struct {
+			name     string
+			response apiCallResponse
+			advanced string
+			wantUA   string
+		}{
+			{"denied", apiCallResponse{403, weeklyBody}, `{}`, "antigravity/cli/1.5.29"},
+			{"throttled", apiCallResponse{429, weeklyBody}, `{"antigravity_user_agent":"   "}`, "antigravity/cli/1.5.29"},
+			{"malformed", apiCallResponse{200, `{"groups":`}, `{"antigravity_user_agent":" antigravity/cli/2.0.0 "}`, "antigravity/cli/2.0.0"},
+			{"empty", apiCallResponse{200, `{"groups":[{"buckets":[{"window":"5h","remainingFraction":0.7}]}]}`}, `{}`, "antigravity/cli/1.5.29"},
+		} {
+			t.Run(base+"/"+tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					file := authFile{Provider: "antigravity", AuthIndex: "ag"}
+					wantBody := "{}"
+					if base == "fallback" {
+						file.ProjectID = " project-1 "
+						wantBody = `{"project":"project-1"}`
+					}
+					var calls []apiCallRequest
+					st := weeklyHost(t, []authFile{file}, func(_ context.Context, r apiCallRequest) apiCallResponse {
+						calls = append(calls, r)
+						if r.URL == summaryURL {
+							return tc.response
+						}
+						return baseResponse(base, r)
+					})
+					raw, err := json.Marshal(map[string]string{"advanced": tc.advanced})
+					if err != nil {
+						t.Fatal(err)
+					}
+					cfg, err := parseConfig(raw)
+					if err != nil {
+						t.Fatal(err)
+					}
+					st.cfg.advanced.AntigravityUserAgent = cfg.advanced.AntigravityUserAgent
+					want, err := os.ReadFile("testdata/usage-v1-" + base + ".json")
+					if err != nil {
+						t.Fatal(err)
+					}
+					v2 := usageAccounts(t, usageRoute(t, "2", 200), 1)[0]
+					checkWeeklyRequests(t, calls, wantBody, tc.wantUA)
+					if v2.Error != "" || !reflect.DeepEqual(v2.Groups, usageAccounts(t, want, 1)[0].Groups) {
+						t.Errorf("v2 lost base: %+v", v2)
+					}
+					if got := usageRoute(t, "1", 200); !bytes.Equal(got, want) {
+						t.Errorf("v1 changed: %s", got)
+					}
+				})
+			})
+		}
+	}
+}
+
+func checkWeeklyRequests(t *testing.T, calls []apiCallRequest, body, ua string) {
+	t.Helper()
+	want := 2
+	if body != "{}" {
+		want = 3
+	}
+	if len(calls) != want {
+		t.Fatalf("got %d calls, want %d: %+v", len(calls), want, calls)
+	}
+	if calls[0].URL != modelsURL || calls[0].Header["User-Agent"] != "antigravity/1.11.5 windows/amd64" {
+		t.Errorf("model request: %+v", calls[0])
+	}
+	if want == 3 && (calls[1].URL != projectURL || calls[1].Header["User-Agent"] != "") {
+		t.Errorf("project request: %+v", calls[1])
+	}
+	r := calls[want-1]
+	headers := map[string]string{"Authorization": "Bearer $TOKEN$", "Content-Type": "application/json", "User-Agent": ua}
+	if r.URL != summaryURL || r.AuthIndex != "ag" || r.Method != "POST" || r.Data != body || !reflect.DeepEqual(r.Header, headers) {
+		t.Errorf("summary request: %+v, want body %s headers %v", r, body, headers)
+	}
+}

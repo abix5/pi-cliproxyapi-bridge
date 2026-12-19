@@ -336,9 +336,12 @@ and reset always come from the same bucket. Explicit fractions are clamped to
 `0` (exhausted) only with a valid RFC 3339 `resetTime`; otherwise the bucket
 is ignored.
 
-Google gates first-party Gemini weekly buckets behind an `antigravity/cli/<ver>`
-(or `antigravity/hub/<ver>`) `User-Agent`; raise `antigravity_user_agent` in the
-advanced JSON if the summary read stops returning Gemini weekly buckets.
+If the weekly group is missing, check for a denied (`403`), throttled (`429`),
+malformed or weekly-empty summary. Google can also gate Gemini buckets by
+client version. Set `antigravity_user_agent` in the advanced JSON to a supported
+`antigravity/cli/<ver>` or `antigravity/hub/<ver>` if those buckets disappear.
+The override is trimmed and applies only to the summary, not the model or
+project read.
 
 ### When a provider changes shape
 
@@ -476,7 +479,7 @@ Leave `advanced` empty unless a URL, secret source, or cache TTL must differ:
 | `usage_ttl_seconds` | `120` |
 | `capabilities_ttl_seconds` | `300` |
 | `xai_client_version` | `1.0.13` (sent as `x-grok-client-version`) |
-| `antigravity_user_agent` | `antigravity/cli/1.5.29` (sent as `User-Agent` on `retrieveUserQuotaSummary`) |
+| `antigravity_user_agent` | `antigravity/cli/1.5.29` (also for blank input; summary `User-Agent` only) |
 | `pace_lookback_minutes` | `60` (quota history the burn rate is fitted over) |
 | `pace_min_minutes` | `15` (shortest history a `pace` is published for; capped at the lookback) |
 | `aliases` | built-in family aliases; adds, overrides, or (with `""`) disables one |
