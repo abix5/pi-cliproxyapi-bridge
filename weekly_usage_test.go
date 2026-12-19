@@ -199,3 +199,41 @@ func TestWeeklyBudgetAfterAllBaseReads(t *testing.T) {
 		}
 	})
 }
+
+func TestTruncatedBaseDoesNotPublish(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := []authFile{{Provider: "antigravity", AuthIndex: "a"}, {Provider: "antigravity", AuthIndex: "b"}, {Provider: "claude", AuthIndex: "c"}}
+		blocked := true
+		summaries := 0
+		st := weeklyHost(t, files, func(ctx context.Context, r apiCallRequest) apiCallResponse {
+			if r.URL == summaryURL {
+				summaries++
+				return apiCallResponse{200, weeklyBody}
+			}
+			if r.AuthIndex == "c" {
+				if blocked {
+					<-ctx.Done()
+					return apiCallResponse{503, ""}
+				}
+				return apiCallResponse{200, anthropicLimitsSample}
+			}
+			if blocked {
+				time.Sleep(20 * time.Second)
+			}
+			return apiCallResponse{200, directBody}
+		})
+		start := time.Now()
+		usageRoute(t, "2", 502)
+		if elapsed := time.Since(start); elapsed != 60*time.Second {
+			t.Errorf("base budget = %s", elapsed)
+		}
+		if _, _, ok := st.cache.get("usage"); ok || summaries != 0 || len(paceStore.series) != 0 {
+			t.Errorf("truncated refresh: cached=%v summaries=%d sampled=%d", ok, summaries, len(paceStore.series))
+		}
+		blocked = false
+		accounts := usageAccounts(t, usageRoute(t, "1", 200), 3)
+		if accounts[2].Error != "" || len(accounts[2].Groups) == 0 || summaries != 2 || len(paceStore.samples("a", "pro-models")) != 1 {
+			t.Fatalf("retry: %+v summaries=%d", accounts[2], summaries)
+		}
+	})
+}

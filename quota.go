@@ -161,9 +161,13 @@ func buildUsage(parent context.Context, cfg pluginConfig) (usageDocument, error)
 	// provider-level estimate; they never hold up the quota document.
 	routing.models = authModelsWithin(authModelsWait)
 
+	observed := make([]time.Time, len(files))
 	var weeklyFiles []authFile
 	unsupported := map[string]bool{}
-	for _, file := range files {
+	for i, file := range files {
+		if err := ctx.Err(); err != nil {
+			return usageDocument{}, err
+		}
 		routing.inputs[file.AuthIndex] = routingInputFor(file)
 		provider := normalizeProvider(file.Provider)
 		if provider == "" {
@@ -205,20 +209,27 @@ func buildUsage(parent context.Context, cfg pluginConfig) (usageDocument, error)
 		} else if len(groups) > 0 {
 			// Groups stays an empty slice otherwise, never null.
 			account.Groups = groups
-			// Only real observations feed the pace history; a failed read
-			// says nothing about consumption.
-			paceStore.recordGroups(file.AuthIndex, groups, time.Now(), cfg.paceLookback())
+			observed[i] = time.Now()
 		}
 		doc.Accounts = append(doc.Accounts, account)
 	}
 
+	// Do not publish even the early observations of a truncated refresh.
+	if err := ctx.Err(); err != nil {
+		return usageDocument{}, err
+	}
+	cancel()
+	for i, account := range doc.Accounts {
+		if len(account.Groups) > 0 {
+			paceStore.recordGroups(account.AuthIndex, account.Groups, observed[i], cfg.paceLookback())
+		}
+	}
 	for provider := range unsupported {
 		doc.Unsupported = append(doc.Unsupported, provider)
 	}
 	sort.Strings(doc.Unsupported)
 	paceStore.prune(time.Now(), cfg.paceLookback())
 	doc.routing = routing
-	cancel()
 	doc.weekly = fetchWeeklyQuotas(parent, cfg, weeklyFiles)
 	return doc, nil
 }
