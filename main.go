@@ -547,12 +547,12 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 			return nil, nil, err
 		}
 		encoded, err := json.Marshal(doc)
-		return encoded, doc.routing, err
+		return encoded, doc.usageMetadata, err
 	})
 	if err != nil {
 		return okEnvelope(jsonResponse(http.StatusBadGateway, map[string]string{"error": "upstream usage is unavailable"}))
 	}
-	extras.routing, _ = meta.(routingSnapshot)
+	extras.usageMetadata, _ = meta.(usageMetadata)
 	return okEnvelope(rawJSONResponse(http.StatusOK,
 		shapeForContract(encoded, contract, client, storedAt, ttl, extras), contract))
 }
@@ -568,8 +568,7 @@ type usageExtras struct {
 	paceMinSpan time.Duration
 	// session is the requesting session's binding, nil when not asked for.
 	session *sessionBinding
-	// routing is the routing inputs of the refresh that produced the body.
-	routing routingSnapshot
+	usageMetadata
 	// model is the routed model the request asked about, alias resolved;
 	// empty for a provider-level routing estimate.
 	model string
@@ -596,6 +595,12 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 	}
 	if extras.paceMinSpan > 0 {
 		attachPace(&doc, paceStore, extras.paceMinSpan)
+	}
+	for i := range doc.Accounts {
+		a := &doc.Accounts[i]
+		if g, ok := extras.weekly[a.AuthIndex]; ok && a.Provider == "antigravity" {
+			a.Groups = append(a.Groups, g)
+		}
 	}
 	attachRouting(&doc, extras.routing, time.Now(), extras.model)
 	doc.Session = extras.session

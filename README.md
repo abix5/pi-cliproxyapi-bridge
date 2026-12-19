@@ -105,7 +105,9 @@ replace the sidecar without touching the client first.
 unmigrated client sees no change.
 
 **v2** adds a `cache` section (`updatedAt`, `stale`, `ttlMs`) and a `client`
-section (`keyHint`).
+section (`keyHint`). Only v2 can include an optional Antigravity `seven-day`
+group. Both contracts share one refresh; v1 returns the original bytes even
+when a weekly summary is available.
 
 `usage` on v2 also carries `models`: per-provider, per-model token totals
 (`input`, `output`, `reasoning`, `cached`, `total`) collected from the proxy's
@@ -284,7 +286,7 @@ not have carries a null percent and is omitted rather than reported as full.
 | --- | --- |
 | `claude` | from the `limits` array (see above) |
 | `codex` | `primary-window`, `secondary-window` |
-| `antigravity` | `pro-models`, `flash-models`, `thinking-models`, `other-models`, `seven-day` ("7d Weekly") |
+| `antigravity` | `pro-models`, `flash-models`, `thinking-models`, `other-models`; optional `seven-day` ("7d Weekly", v2 only) |
 | `github-copilot` | `premium-requests` |
 | `xai` | `seven-day` ("7d Weekly") |
 
@@ -315,8 +317,14 @@ advanced JSON if the billing read starts returning `426`.
 
 ### Antigravity weekly quota
 
-`fetchAvailableModels` returns only 5-hour per-model windows (`flash-models`,
-`other-models`, etc.). Alongside those per-model groups, the plugin calls
+Both contracts keep the 5-hour groups from `fetchAvailableModels` or its
+project fallback (`retrieveUserQuota`). A successful summary never hides a
+base read error. After all providers' base reads, the plugin spends at most
+two seconds total on optional summaries. If a summary fails, times out, is
+skipped or has no usable weekly data, v2 omits that group for this refresh.
+Absence means unknown, not exhausted. No previous weekly value is reused.
+
+For each attempted account the plugin calls
 `POST https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary`
 through `/api-call` with `$TOKEN$` and folds its `weekly` buckets (such as
 `gemini-weekly` and `3p-weekly`) into a `seven-day` ("7d Weekly") group whose

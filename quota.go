@@ -34,8 +34,11 @@ type usageDocument struct {
 	// contract v2 only.
 	Routing *documentRouting `json:"routing,omitempty"`
 
-	// routing is the routing inputs read by the same refresh as the
-	// accounts. Never serialized: it travels next to the cached bytes.
+	usageMetadata `json:"-"`
+}
+
+// usageMetadata travels with the base bytes, never in the v1 document.
+type usageMetadata struct {
 	routing routingSnapshot
 	weekly  map[string]quotaGroup
 }

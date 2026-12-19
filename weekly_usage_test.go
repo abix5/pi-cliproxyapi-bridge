@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -116,7 +117,12 @@ func TestAntigravityUsageV1Bytes(t *testing.T) {
 				if name != "direct" {
 					file.ProjectID = " project-1 "
 				}
+				summaries := 0
 				weeklyHost(t, []authFile{file}, func(_ context.Context, req apiCallRequest) apiCallResponse {
+					if req.URL == summaryURL {
+						summaries++
+						return apiCallResponse{200, weeklyBody}
+					}
 					return baseResponse(name, req)
 				})
 				path := "testdata/usage-v1-" + name + ".json"
@@ -128,6 +134,15 @@ func TestAntigravityUsageV1Bytes(t *testing.T) {
 					if got := usageRoute(t, v, 200); !bytes.Equal(got, want) {
 						t.Errorf("contract %q: got %s, want %s", v, got, want)
 					}
+				}
+				base := usageAccounts(t, want, 1)[0]
+				account := usageAccounts(t, usageRoute(t, "2", 200), 1)[0]
+				wantWeekly := quotaGroup{ID: "seven-day", Label: "7d Weekly", RemainingFraction: 0.3, ResetTime: "2000-01-07T00:00:00Z", Models: []quotaModel{
+					{ID: "gemini-weekly", DisplayName: "gemini-weekly", RemainingFraction: 0.3, ResetTime: "2000-01-07T00:00:00Z"},
+					{ID: "3p-weekly", DisplayName: "3p-weekly", RemainingFraction: 0.6},
+				}}
+				if summaries != 1 || account.Error != base.Error || !reflect.DeepEqual(account.Groups, append(base.Groups, wantWeekly)) {
+					t.Errorf("v2 summaries=%d error=%q groups=%+v", summaries, account.Error, account.Groups)
 				}
 			})
 		})
@@ -234,6 +249,44 @@ func TestTruncatedBaseDoesNotPublish(t *testing.T) {
 		accounts := usageAccounts(t, usageRoute(t, "1", 200), 3)
 		if accounts[2].Error != "" || len(accounts[2].Groups) == 0 || summaries != 2 || len(paceStore.samples("a", "pro-models")) != 1 {
 			t.Fatalf("retry: %+v summaries=%d", accounts[2], summaries)
+		}
+	})
+}
+
+func TestWeeklyMixedContractFlightAndReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var bases, summaries int
+		gate := make(chan struct{})
+		st := weeklyHost(t, []authFile{{Provider: "antigravity", AuthIndex: "ag"}}, func(_ context.Context, r apiCallRequest) apiCallResponse {
+			if r.URL == summaryURL {
+				summaries++
+				<-gate
+				if summaries == 1 {
+					return apiCallResponse{200, weeklyBody}
+				}
+				return apiCallResponse{403, ""}
+			}
+			bases++
+			return baseResponse("direct", r)
+		})
+		var pending [3]chan []byte
+		for i, version := range []string{"2", "", "1"} {
+			pending[i] = make(chan []byte, 1)
+			go func(out chan<- []byte, v string) { out <- usageRoute(t, v, 200) }(pending[i], version)
+			synctest.Wait()
+		}
+		close(gate)
+		bodies := [][]byte{<-pending[0], <-pending[1], <-pending[2]}
+		if bases != 1 || summaries != 1 || len(paceStore.samples("ag", "pro-models")) != 1 {
+			t.Fatalf("bases=%d summaries=%d", bases, summaries)
+		}
+		if !bytes.Equal(bodies[1], bodies[2]) || len(usageAccounts(t, bodies[1], 1)[0].Groups) != 2 || len(usageAccounts(t, bodies[0], 1)[0].Groups) != 3 {
+			t.Error("weekly group must be exclusive to v2")
+		}
+		time.Sleep(time.Duration(st.cfg.advanced.UsageTTLSeconds+1) * time.Second)
+		account := usageAccounts(t, usageRoute(t, "2", 200), 1)[0]
+		if bases != 2 || summaries != 2 || len(account.Groups) != 2 || account.Error != "" {
+			t.Fatalf("replacement: bases=%d summaries=%d account=%+v", bases, summaries, account)
 		}
 	})
 }
