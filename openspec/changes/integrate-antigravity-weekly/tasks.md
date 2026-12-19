@@ -2,7 +2,7 @@
 
 ## 1. Baseline and contributor integration
 
-- [ ] 1.1 Before importing #12, capture byte-for-byte successful usage v1 response fixtures from freshly confirmed `origin/main` (reviewed at `aa51d92` with #9) using fixed time and mocked upstream. Cover direct five-hour data including #9's omitted zero, project fallback, and an Antigravity base account error. Verify default and explicit v1 at the route return the same bytes from that baseline; record the base SHA. Do not generate the expected bytes from the feature branch.
+- [x] 1.1 Before importing #12, capture byte-for-byte successful usage v1 response fixtures from freshly confirmed `origin/main` (reviewed at `aa51d92` with #9) using fixed time and mocked upstream. Cover direct five-hour data including #9's omitted zero, project fallback, and an Antigravity base account error. Verify default and explicit v1 at the route return the same bytes from that baseline; record the base SHA. Do not generate the expected bytes from the feature branch.
 - [ ] 1.2 Integrate the reviewed #12 head (`c5e939c85c7e2cec63f941847f78b48a956884d6`) on the dedicated integration branch, without modifying its original commit. Use `git merge-base --is-ancestor` for both the recorded baseline and original PR head and `git log --graph --oneline` to verify ancestry; stop on unexpected conflicts or a moved input that invalidates the plan. No `main` update in apply; keep the maintainer fixes in separate named commits after the import.
 
 ## 2. Base safety and v2-only cache publication
