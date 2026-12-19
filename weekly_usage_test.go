@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
@@ -130,4 +132,70 @@ func TestAntigravityUsageV1Bytes(t *testing.T) {
 			})
 		})
 	}
+}
+
+const weeklyBody = `{"groups":[{"buckets":[{"bucketId":"gemini-weekly","remainingFraction":0.3,"resetTime":"2000-01-07T00:00:00Z"},{"bucketId":"3p-weekly","remainingFraction":0.6}]}]}`
+
+func usageAccounts(t *testing.T, body []byte, count int) []usageAccount {
+	t.Helper()
+	var doc usageDocument
+	if err := json.Unmarshal(body, &doc); err != nil || len(doc.Accounts) != count {
+		t.Fatalf("want %d accounts: %s (%v)", count, body, err)
+	}
+	return doc.Accounts
+}
+
+func TestWeeklyBudgetAfterAllBaseReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := []authFile{{Provider: "antigravity", AuthIndex: "a"}, {Provider: "antigravity", AuthIndex: "b"}, {Provider: "antigravity", AuthIndex: "c"}, {Provider: "claude", AuthIndex: "d"}}
+		var calls []string
+		weeklyHost(t, files, func(ctx context.Context, r apiCallRequest) apiCallResponse {
+			if r.URL == summaryURL {
+				calls = append(calls, "weekly:"+r.AuthIndex)
+				if r.AuthIndex == "a" {
+					time.Sleep(time.Second)
+					return apiCallResponse{429, ""}
+				}
+				<-ctx.Done()
+				return apiCallResponse{200, weeklyBody} // Even a transport returning success after cancellation cannot publish it.
+			}
+			calls = append(calls, "base:"+r.AuthIndex)
+			if r.AuthIndex == "d" {
+				return apiCallResponse{200, anthropicLimitsSample}
+			}
+			if r.AuthIndex == "c" {
+				time.Sleep(19 * time.Second)
+			} else {
+				time.Sleep(20 * time.Second)
+			}
+			return apiCallResponse{200, directBody}
+		})
+		start := time.Now()
+		first := make(chan []byte, 1)
+		go func() { first <- usageRoute(t, "1", 200) }()
+		synctest.Wait() // The base fetch is in progress. The waiter must survive beyond 60s.
+		second := usageRoute(t, "2", 200)
+		bodies := [][]byte{<-first, second}
+		if got := time.Since(start); got != 61*time.Second {
+			t.Errorf("59s base + 2s total weekly: got %s", got)
+		}
+		if !slices.Equal(calls, []string{"base:a", "base:b", "base:c", "base:d", "weekly:a", "weekly:b"}) {
+			t.Errorf("request order: %v", calls)
+		}
+		for _, body := range bodies {
+			accounts := usageAccounts(t, body, 4)
+			for _, a := range accounts[:3] {
+				if a.Error != "" || len(a.Groups) != 2 || a.Groups[1].ID != "flash-models" {
+					t.Fatalf("base lost or late weekly published: %+v", a)
+				}
+			}
+			if a := accounts[3]; a.Error != "" || len(a.Groups) == 0 || a.Groups[0].RemainingFraction != 0.73 {
+				t.Fatalf("Claude quota lost: %+v", a)
+			}
+		}
+		time.Sleep(time.Second)
+		if got := usageRoute(t, "2", 200); !bytes.Equal(second, got) {
+			t.Errorf("late change: %s", got)
+		}
+	})
 }

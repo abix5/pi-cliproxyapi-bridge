@@ -37,6 +37,7 @@ type usageDocument struct {
 	// routing is the routing inputs read by the same refresh as the
 	// accounts. Never serialized: it travels next to the cached bytes.
 	routing routingSnapshot
+	weekly  map[string]quotaGroup
 }
 
 type clientIdentity struct {
@@ -132,9 +133,14 @@ func accountStatus(file authFile) string {
 	return "active"
 }
 
-// buildUsage assembles the quota document for every credential the host knows
-// about, reading each provider through the fixed management passthrough.
-func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
+const (
+	baseQuotaBudget = 60 * time.Second
+	weeklyBudget    = 2 * time.Second
+)
+
+func buildUsage(parent context.Context, cfg pluginConfig) (usageDocument, error) {
+	ctx, cancel := context.WithTimeout(parent, baseQuotaBudget)
+	defer cancel()
 	files, err := cfg.fetchAuthFiles(ctx)
 	if err != nil {
 		return usageDocument{}, err
@@ -155,6 +161,7 @@ func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
 	// provider-level estimate; they never hold up the quota document.
 	routing.models = authModelsWithin(authModelsWait)
 
+	var weeklyFiles []authFile
 	unsupported := map[string]bool{}
 	for _, file := range files {
 		routing.inputs[file.AuthIndex] = routingInputFor(file)
@@ -189,6 +196,9 @@ func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
 		// A single credential failing must not fail the whole document. The
 		// reason is reported per account, mirroring the sidecar, so an expired
 		// login is visible rather than silently showing no quota.
+		if provider == "antigravity" {
+			weeklyFiles = append(weeklyFiles, file)
+		}
 		groups, errQuota := fetchQuota(ctx, cfg, provider, file)
 		if errQuota != nil {
 			account.Error = errQuota.Error()
@@ -208,6 +218,8 @@ func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
 	sort.Strings(doc.Unsupported)
 	paceStore.prune(time.Now(), cfg.paceLookback())
 	doc.routing = routing
+	cancel()
+	doc.weekly = fetchWeeklyQuotas(parent, cfg, weeklyFiles)
 	return doc, nil
 }
 
@@ -598,31 +610,41 @@ type antigravitySummaryPayload struct {
 	Groups []antigravitySummaryGroup `json:"groups"`
 }
 
-// fetchAntigravityQuota reads per-model 5-hour quota plus the weekly quota
-// summary. The model catalogue is the authoritative source for per-model
-// windows because it reports every model the account can use; the
-// project-scoped endpoint covers only provisioned buckets and is the fallback.
-// The weekly summary comes from retrieveUserQuotaSummary and is appended as a
-// "seven-day" group so callers tracking weekly capacity do not confuse the
-// 5-hour rolling window with the weekly allowance.
+// The model catalogue is authoritative; project quota is only a fallback.
 func fetchAntigravityQuota(ctx context.Context, cfg pluginConfig, file authFile) ([]quotaGroup, error) {
 	groups, err := fetchAntigravityModelQuota(ctx, cfg, file.AuthIndex)
-	if err != nil || len(groups) == 0 {
-		if projectID := strings.TrimSpace(file.ProjectID); projectID != "" {
-			if fallback, errProject := fetchAntigravityProjectQuota(ctx, cfg, file.AuthIndex, projectID); errProject == nil && len(fallback) > 0 {
-				groups, err = fallback, nil
-			}
-		}
+	if err == nil && len(groups) > 0 {
+		return groups, nil
 	}
-
-	weekly, summaryErr := fetchAntigravityWeeklySummary(ctx, cfg, file.AuthIndex, strings.TrimSpace(file.ProjectID))
-	if summaryErr == nil && weekly != nil {
-		groups = append(groups, *weekly)
-		if err != nil {
-			err = nil
+	if projectID := strings.TrimSpace(file.ProjectID); projectID != "" {
+		if fallback, errProject := fetchAntigravityProjectQuota(ctx, cfg, file.AuthIndex, projectID); errProject == nil && len(fallback) > 0 {
+			return fallback, nil
 		}
 	}
 	return groups, err
+}
+
+// A single optional budget starts only after all providers have their base quota.
+func fetchWeeklyQuotas(parent context.Context, cfg pluginConfig, files []authFile) map[string]quotaGroup {
+	if len(files) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(parent, weeklyBudget)
+	defer cancel()
+	weekly := make(map[string]quotaGroup)
+	for _, file := range files {
+		if ctx.Err() != nil {
+			break
+		}
+		group, err := fetchAntigravityWeeklySummary(ctx, cfg, file.AuthIndex, strings.TrimSpace(file.ProjectID))
+		if ctx.Err() != nil {
+			break
+		}
+		if err == nil {
+			weekly[file.AuthIndex] = *group
+		}
+	}
+	return weekly
 }
 
 func fetchAntigravityWeeklySummary(ctx context.Context, cfg pluginConfig, authIndex, projectID string) (*quotaGroup, error) {

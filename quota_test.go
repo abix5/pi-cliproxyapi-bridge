@@ -842,7 +842,7 @@ func TestAntigravityWeeklyGroupTreatsOmittedZeroAsExhausted(t *testing.T) {
 	}
 }
 
-func TestFetchAntigravityQuotaAppendsWeeklySummary(t *testing.T) {
+func TestFetchAntigravityQuotaSeparatesWeeklySummary(t *testing.T) {
 	var sawSummaryUA string
 	var sawSummaryBody string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -896,20 +896,18 @@ func TestFetchAntigravityQuotaAppendsWeeklySummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fetchAntigravityQuota: %v", err)
 	}
+	weekly := fetchWeeklyQuotas(context.Background(), cfg, []authFile{{AuthIndex: "ag-1", ProjectID: "proj-123"}})
 	if sawSummaryUA != defaultAntigravityUserAgent {
 		t.Fatalf("summary User-Agent = %q, want %q", sawSummaryUA, defaultAntigravityUserAgent)
 	}
 	if sawSummaryBody != `{"project":"proj-123"}` {
 		t.Fatalf("summary body = %q, want project payload", sawSummaryBody)
 	}
-	if len(groups) != 2 {
-		t.Fatalf("got %d groups (%+v), want flash-models + seven-day", len(groups), groups)
+	if len(groups) != 1 || groups[0].ID != "flash-models" {
+		t.Fatalf("base groups: %+v", groups)
 	}
-	if groups[0].ID != "flash-models" || groups[1].ID != "seven-day" {
-		t.Fatalf("group ids = %q, %q; want flash-models, seven-day", groups[0].ID, groups[1].ID)
-	}
-	if groups[1].RemainingFraction != 0.65 {
-		t.Fatalf("seven-day remainingFraction = %v, want 0.65", groups[1].RemainingFraction)
+	if g := weekly["ag-1"]; g.ID != "seven-day" || g.RemainingFraction != 0.65 {
+		t.Fatalf("weekly group: %+v", g)
 	}
 }
 
@@ -952,8 +950,8 @@ func TestAntigravityUserAgentIsConfigurable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseConfig: %v", err)
 	}
-	if _, err := fetchAntigravityQuota(context.Background(), cfg, authFile{AuthIndex: "ag-1", Provider: "antigravity"}); err != nil {
-		t.Fatalf("fetchAntigravityQuota: %v", err)
+	if _, err := fetchAntigravityWeeklySummary(context.Background(), cfg, "ag-1", ""); err != nil {
+		t.Fatalf("fetchAntigravityWeeklySummary: %v", err)
 	}
 	if sawUA != "antigravity/cli/2.0.0" {
 		t.Fatalf("User-Agent = %q, want antigravity/cli/2.0.0", sawUA)
