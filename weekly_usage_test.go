@@ -160,22 +160,42 @@ func usageAccounts(t *testing.T, body []byte, count int) []usageAccount {
 	return doc.Accounts
 }
 
+func weeklySampleCounts(t *testing.T, authIndex string) []int {
+	t.Helper()
+	paceStore.mu.Lock()
+	defer paceStore.mu.Unlock()
+	var counts []int
+	for key, series := range paceStore.series {
+		if key.authIndex != authIndex {
+			continue
+		}
+		if key.group == "seven-day" {
+			t.Error("aggregate series recorded")
+		}
+		if key.weeklyBucket != "" {
+			counts = append(counts, len(series))
+		}
+	}
+	slices.Sort(counts)
+	return counts
+}
+
 func TestWeeklyBudgetAfterAllBaseReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		files := []authFile{{Provider: "antigravity", AuthIndex: "a"}, {Provider: "antigravity", AuthIndex: "b"}, {Provider: "antigravity", AuthIndex: "c"}, {Provider: "claude", AuthIndex: "d"}}
+		files := []authFile{{Provider: "antigravity", AuthIndex: "a"}, {Provider: "antigravity", AuthIndex: "b"}, {Provider: "antigravity", AuthIndex: "c"}, {Provider: "claude", AuthIndex: "claude"}}
 		var calls []string
 		weeklyHost(t, files, func(ctx context.Context, r apiCallRequest) apiCallResponse {
 			if r.URL == summaryURL {
 				calls = append(calls, "weekly:"+r.AuthIndex)
 				if r.AuthIndex == "a" {
 					time.Sleep(time.Second)
-					return apiCallResponse{429, ""}
+					return apiCallResponse{200, weeklyBody}
 				}
 				<-ctx.Done()
 				return apiCallResponse{200, weeklyBody} // Even a transport returning success after cancellation cannot publish it.
 			}
 			calls = append(calls, "base:"+r.AuthIndex)
-			if r.AuthIndex == "d" {
+			if r.AuthIndex == "claude" {
 				return apiCallResponse{200, anthropicLimitsSample}
 			}
 			if r.AuthIndex == "c" {
@@ -194,13 +214,21 @@ func TestWeeklyBudgetAfterAllBaseReads(t *testing.T) {
 		if got := time.Since(start); got != 61*time.Second {
 			t.Errorf("59s base + 2s total weekly: got %s", got)
 		}
-		if !slices.Equal(calls, []string{"base:a", "base:b", "base:c", "base:d", "weekly:a", "weekly:b"}) {
+		if !slices.Equal(calls, []string{"base:a", "base:b", "base:c", "base:claude", "weekly:a", "weekly:b"}) {
 			t.Errorf("request order: %v", calls)
 		}
-		for _, body := range bodies {
+		if counts := weeklySampleCounts(t, "a"); !slices.Equal(counts, []int{1, 1}) || len(weeklySampleCounts(t, "b")) != 0 {
+			t.Errorf("only the first summary should be sampled: %v", counts)
+		}
+		for i, body := range bodies {
 			accounts := usageAccounts(t, body, 4)
-			for _, a := range accounts[:3] {
-				if a.Error != "" || len(a.Groups) != 2 || a.Groups[1].ID != "flash-models" {
+			for index, a := range accounts[:3] {
+				want := 2
+				// v2 retains the timely first summary only.
+				if i == 1 && index == 0 {
+					want = 3
+				}
+				if a.Error != "" || len(a.Groups) != want || a.Groups[1].ID != "flash-models" {
 					t.Fatalf("base lost or late weekly published: %+v", a)
 				}
 			}
@@ -279,6 +307,9 @@ func TestWeeklyMixedContractFlightAndReplacement(t *testing.T) {
 		bodies := [][]byte{<-pending[0], <-pending[1], <-pending[2]}
 		if bases != 1 || summaries != 1 || len(paceStore.samples("ag", "pro-models")) != 1 {
 			t.Fatalf("bases=%d summaries=%d", bases, summaries)
+		}
+		if counts := weeklySampleCounts(t, "ag"); !slices.Equal(counts, []int{1, 1}) {
+			t.Errorf("shared weekly samples: %v", counts)
 		}
 		if !bytes.Equal(bodies[1], bodies[2]) || len(usageAccounts(t, bodies[1], 1)[0].Groups) != 2 || len(usageAccounts(t, bodies[0], 1)[0].Groups) != 3 {
 			t.Error("weekly group must be exclusive to v2")

@@ -18,7 +18,7 @@
 
 ## 4. Stable weekly pace
 
-- [ ] 4.1 Track each unambiguous weekly bucket by stable upstream ID and attach the selected bucket's pace snapshot to the cached v2 weekly group. Test the same-reset Gemini/third-party switch (0.30 flat versus 0.90 → 0.60 → 0.20, 10 minutes apart): the group remains `seven-day` / `7d Weekly` and reports a 2.10/hour burn and about six minutes to exhaustion. Verify one sample per bucket per refresh, no aggregate series, no forecast for a newly limiting bucket with too little history or with invalid reset/missing/duplicate identity, and no borrowing from a later refresh. Verify legacy pace/reset cases still pass and document the limiting-bucket forecast in the README.
+- [x] 4.1 Track each unambiguous weekly bucket by stable upstream ID and attach the selected bucket's pace snapshot to the cached v2 weekly group. Test the same-reset Gemini/third-party switch (0.30 flat versus 0.90 → 0.60 → 0.20, 10 minutes apart): the group remains `seven-day` / `7d Weekly` and reports a 2.10/hour burn and about six minutes to exhaustion. Verify one sample per bucket per refresh, no aggregate series, no forecast for a newly limiting bucket with too little history or with invalid reset/missing/duplicate identity, and no borrowing from a later refresh. Verify legacy pace/reset cases still pass and document the limiting-bucket forecast in the README.
 
 ## 5. Combined integration gate
 

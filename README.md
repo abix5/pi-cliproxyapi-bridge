@@ -336,6 +336,12 @@ and reset always come from the same bucket. Explicit fractions are clamped to
 `0` (exhausted) only with a valid RFC 3339 `resetTime`; otherwise the bucket
 is ignored.
 
+Weekly `pace` uses the history of the bucket supplying that fraction and
+reset, not the history of the displayed minimum. Each distinct upstream
+bucket is sampled even while another is limiting. If the limiter changes,
+its own forecast appears only with sufficient history, a valid reset and a
+unique bucket ID. The forecast stays with that refresh in the cache.
+
 If the weekly group is missing, check for a denied (`403`), throttled (`429`),
 malformed or weekly-empty summary. Google can also gate Gemini buckets by
 client version. Set `antigravity_user_agent` in the advanced JSON to a supported

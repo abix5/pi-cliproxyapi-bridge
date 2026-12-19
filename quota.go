@@ -650,18 +650,21 @@ func fetchWeeklyQuotas(parent context.Context, cfg pluginConfig, files []authFil
 		if ctx.Err() != nil {
 			break
 		}
-		group, err := fetchAntigravityWeeklySummary(ctx, cfg, file.AuthIndex, strings.TrimSpace(file.ProjectID))
+		// Order overlapping generations by request start, not response arrival.
+		at := time.Now()
+		summary, err := fetchAntigravityWeeklySummary(ctx, cfg, file.AuthIndex, strings.TrimSpace(file.ProjectID))
 		if ctx.Err() != nil {
 			break
 		}
 		if err == nil {
-			weekly[file.AuthIndex] = *group
+			summary.recordPace(file.AuthIndex, at, cfg)
+			weekly[file.AuthIndex] = summary.quotaGroup
 		}
 	}
 	return weekly
 }
 
-func fetchAntigravityWeeklySummary(ctx context.Context, cfg pluginConfig, authIndex, projectID string) (*quotaGroup, error) {
+func fetchAntigravityWeeklySummary(ctx context.Context, cfg pluginConfig, authIndex, projectID string) (*weeklySummary, error) {
 	data := "{}"
 	if projectID != "" {
 		body, err := json.Marshal(map[string]string{"project": projectID})
@@ -706,6 +709,25 @@ type weeklyBucket struct {
 	resetAt  time.Time
 }
 
+func (b antigravitySummaryBucket) weeklyObservation(bucketID, groupName string) (weeklyBucket, bool) {
+	reset := strings.TrimSpace(b.ResetTime)
+	resetAt, err := time.Parse(time.RFC3339Nano, reset)
+	if err != nil {
+		reset = ""
+	}
+	var remaining float64
+	if b.RemainingFraction != nil {
+		remaining = clampFraction(*b.RemainingFraction)
+	} else if reset == "" {
+		// Proto3 can omit an exhausted zero, but only a valid reset is evidence.
+		return weeklyBucket{}, false
+	}
+	groupName = strings.TrimSpace(groupName)
+	id := firstNonEmpty(bucketID, strings.ToLower(strings.ReplaceAll(groupName, " ", "-")))
+	row := quotaModel{ID: id, DisplayName: firstNonEmpty(groupName, strings.TrimSpace(b.DisplayName), id), RemainingFraction: remaining, ResetTime: reset}
+	return weeklyBucket{quotaModel: row, bucketID: bucketID, resetAt: resetAt}, true
+}
+
 func (b weeklyBucket) limitsBefore(other weeklyBucket) bool {
 	if b.RemainingFraction != other.RemainingFraction {
 		return b.RemainingFraction < other.RemainingFraction
@@ -719,11 +741,41 @@ func (b weeklyBucket) limitsBefore(other weeklyBucket) bool {
 	return b.bucketID != "" && other.bucketID != "" && b.bucketID < other.bucketID
 }
 
+// Keep upstream identities separate from display IDs. A negative row index
+// means the ID was ambiguous or had no usable observation.
+type weeklySummary struct {
+	quotaGroup
+	rows    map[string]int
+	limiter string
+}
+
+func (s *weeklySummary) recordPace(authIndex string, at time.Time, cfg pluginConfig) {
+	if authIndex == "" {
+		return
+	}
+	for id, i := range s.rows {
+		if i < 0 {
+			continue
+		}
+		row := s.Models[i]
+		key := paceKey{authIndex: authIndex, weeklyBucket: id}
+		sample := paceSample{at: at, remaining: row.RemainingFraction, resetAt: parseResetTime(row.ResetTime)}
+		var span time.Duration
+		if id == s.limiter {
+			span = cfg.paceMinSpan()
+		}
+		if pace := paceStore.record(key, sample, cfg.paceLookback(), span); pace != nil {
+			s.Pace = pace
+		}
+	}
+}
+
 // antigravityWeeklyGroup folds all weekly buckets from retrieveUserQuotaSummary
 // (such as gemini-weekly and 3p-weekly) into one "seven-day" group whose
 // remainingFraction is the lowest weekly bucket remaining. Individual weekly
 // buckets are preserved in Models.
-func antigravityWeeklyGroup(payload antigravitySummaryPayload) (quotaGroup, bool) {
+func antigravityWeeklyGroup(payload antigravitySummaryPayload) (weeklySummary, bool) {
+	rows := make(map[string]int)
 	var models []quotaModel
 	var limiting weeklyBucket
 
@@ -735,42 +787,35 @@ func antigravityWeeklyGroup(payload antigravitySummaryPayload) (quotaGroup, bool
 				continue
 			}
 
-			reset := strings.TrimSpace(bucket.ResetTime)
-			resetAt, err := time.Parse(time.RFC3339Nano, reset)
-			if err != nil {
-				reset = ""
+			_, duplicate := rows[bucketID]
+			if bucketID != "" {
+				rows[bucketID] = -1
 			}
-			var remaining float64
-			if bucket.RemainingFraction != nil {
-				remaining = clampFraction(*bucket.RemainingFraction)
-			} else if reset != "" {
-				// Proto3 JSON omits zero-valued remainingFraction when a bucket is exhausted.
-				remaining = 0
-			} else {
+			candidate, ok := bucket.weeklyObservation(bucketID, grp.DisplayName)
+			if !ok {
 				continue
 			}
-
-			id := firstNonEmpty(bucketID, strings.ToLower(strings.ReplaceAll(strings.TrimSpace(grp.DisplayName), " ", "-")))
-			display := firstNonEmpty(strings.TrimSpace(grp.DisplayName), strings.TrimSpace(bucket.DisplayName), id)
-			row := quotaModel{ID: id, DisplayName: display, RemainingFraction: remaining, ResetTime: reset}
-			candidate := weeklyBucket{quotaModel: row, bucketID: bucketID, resetAt: resetAt}
 			if len(models) == 0 || candidate.limitsBefore(limiting) {
 				limiting = candidate
 			}
-			models = append(models, row)
+			if bucketID != "" && !duplicate {
+				rows[bucketID] = len(models)
+			}
+			models = append(models, candidate.quotaModel)
 		}
 	}
 
 	if len(models) == 0 {
-		return quotaGroup{}, false
+		return weeklySummary{}, false
 	}
-	return quotaGroup{
+	group := quotaGroup{
 		ID:                "seven-day",
 		Label:             "7d Weekly",
 		RemainingFraction: limiting.RemainingFraction,
 		ResetTime:         limiting.ResetTime,
 		Models:            models,
-	}, true
+	}
+	return weeklySummary{quotaGroup: group, rows: rows, limiter: limiting.bucketID}, true
 }
 
 func fetchAntigravityProjectQuota(ctx context.Context, cfg pluginConfig, authIndex, projectID string) ([]quotaGroup, error) {
