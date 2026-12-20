@@ -105,25 +105,48 @@ replace the sidecar without touching the client first.
 unmigrated client sees no change.
 
 **v2** adds a `cache` section (`updatedAt`, `stale`, `ttlMs`) and a `client`
-section (`keyHint`).
+section (`keyHint`). Only v2 can include an optional Antigravity `seven-day`
+group. Both contracts share one refresh; v1 returns the original bytes even
+when a weekly summary is available.
 
-v2 also keeps quota through a failed read. When the quota read of an account
-fails (provider error, timeout, or no windows) after a good read, the account
-keeps the groups of that good read and gets `stale: true`, `lastGoodAt` (time
-of the good read), `staleSince` (first failed read after it), and `error` (the
-failure). Each of those groups has `stale: true`. A group whose `resetTime`
-has passed also gets `stale: true`; its `resetTime` stays. All these fields
-are omitted while reads succeed. The last good read is kept in memory only,
-for at most `last_good_max_age_seconds` (default one day), and is dropped when
-the account leaves auth-files or the plugin config changes. A first failed
-read stays an error with no groups. v1 does not get these groups or fields: a
-failed read there is an error with no groups, as before.
+After a temporary quota failure (HTTP 408, 429, 5xx or a request timeout),
+v2 can include an account's last successful base reading in `lastGood`.
+The live response keeps its error and empty base groups.
+
+```json
+{
+  "provider": "codex",
+  "error": "provider API failed: 429",
+  "groups": [],
+  "lastGood": {
+    "observedAt": "2026-12-20T12:00:00Z",
+    "groups": [{"id": "primary-window", "remainingFraction": 0.72,
+                "resetTime": "2026-12-24T00:00:00Z"}]
+  }
+}
+```
+
+Use `groups` for current decisions. Clients that opt into history choose
+their own age limit from `observedAt` (UTC RFC 3339). Repeated failures
+preserve that timestamp. Historical groups have no pace forecast. The
+bridge checks age and reset times on every response, including cache hits,
+and omits `lastGood` when no groups remain. Antigravity's optional weekly
+summary is independent. A fresh weekly group can still appear in live
+`groups` during a base failure. Weekly summaries never enter history.
+
+History is in memory, scoped to one configuration and one reading per
+account. An auth index alone cannot establish identity. Removed, replaced,
+disabled or ambiguous accounts lose their history. Contract v1 is unchanged.
 
 `usage` on v2 also carries `models`: per-provider, per-model token totals
 (`input`, `output`, `reasoning`, `cached`, `total`) collected from the proxy's
 `usage.handle` records. The totals count up from plugin load, so a client diffs
 two snapshots to get usage over a period, the same way it diffs request counters.
 The field is left out until the first record arrives.
+
+Each account on v2 also carries `tokens`: model id to cumulative `total` tokens
+for that credential since plugin load, counted the same way as `models`. The
+field is left out until the account has token usage.
 
 `usage` on v2 adds a `pace` object to every quota group with enough history:
 
@@ -292,7 +315,7 @@ not have carries a null percent and is omitted rather than reported as full.
 | --- | --- |
 | `claude` | from the `limits` array (see above) |
 | `codex` | `primary-window`, `secondary-window` |
-| `antigravity` | `pro-models`, `flash-models`, `thinking-models`, `other-models` |
+| `antigravity` | `pro-models`, `flash-models`, `thinking-models`, `other-models`; optional `seven-day` ("7d Weekly", v2 only) |
 | `github-copilot` | `premium-requests` |
 | `xai` | `seven-day` ("7d Weekly") |
 
@@ -320,6 +343,40 @@ of the current weekly period.
 
 Grok rejects clients it considers too old; raise `xai_client_version` in the
 advanced JSON if the billing read starts returning `426`.
+
+### Antigravity weekly quota
+
+Both contracts keep the 5-hour groups from `fetchAvailableModels` or its
+project fallback (`retrieveUserQuota`). A successful summary never hides a
+base read error. After all providers' base reads, the plugin spends at most
+two seconds total on optional summaries. If a summary fails, times out, is
+skipped or has no usable weekly data, v2 omits that group for this refresh.
+Absence means unknown, not exhausted. No previous weekly value is reused.
+
+For each attempted account the plugin calls
+`POST https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary`
+through `/api-call` with `$TOKEN$` and folds its `weekly` buckets (such as
+`gemini-weekly` and `3p-weekly`) into a `seven-day` ("7d Weekly") group whose
+`remainingFraction` is the lowest weekly bucket remaining (with individual
+weekly buckets preserved in `models[]`). For equal fractions the earliest
+known reset instant wins, then the stable bucket ID if available. The fraction
+and reset always come from the same bucket. Explicit fractions are clamped to
+`[0, 1]`; an invalid reset is unknown. An omitted `remainingFraction` means
+`0` (exhausted) only with a valid RFC 3339 `resetTime`; otherwise the bucket
+is ignored.
+
+Weekly `pace` uses the history of the bucket supplying that fraction and
+reset, not the history of the displayed minimum. Each distinct upstream
+bucket is sampled even while another is limiting. If the limiter changes,
+its own forecast appears only with sufficient history, a valid reset and a
+unique bucket ID. The forecast stays with that refresh in the cache.
+
+If the weekly group is missing, check for a denied (`403`), throttled (`429`),
+malformed or weekly-empty summary. Google can also gate Gemini buckets by
+client version. Set `antigravity_user_agent` in the advanced JSON to a supported
+`antigravity/cli/<ver>` or `antigravity/hub/<ver>` if those buckets disappear.
+The override is trimmed and applies only to the summary, not the model or
+project read.
 
 ### When a provider changes shape
 
@@ -456,8 +513,9 @@ Leave `advanced` empty unless a URL, secret source, or cache TTL must differ:
 | `cpam_admin_key_env` / `cpam_admin_key_file` | unset |
 | `usage_ttl_seconds` | `120` |
 | `capabilities_ttl_seconds` | `300` |
-| `last_good_max_age_seconds` | `86400` (how long a last good quota read is served while reads fail; negative turns it off) |
+| `last_good_max_age_seconds` | `86400` seconds (default and maximum, zero selects the default, negative disables history) |
 | `xai_client_version` | `1.0.13` (sent as `x-grok-client-version`) |
+| `antigravity_user_agent` | `antigravity/cli/1.5.29` (also for blank input; summary `User-Agent` only) |
 | `pace_lookback_minutes` | `60` (quota history the burn rate is fitted over) |
 | `pace_min_minutes` | `15` (shortest history a `pace` is published for; capped at the lookback) |
 | `aliases` | built-in family aliases; adds, overrides, or (with `""`) disables one |

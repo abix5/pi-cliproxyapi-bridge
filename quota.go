@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -35,9 +35,14 @@ type usageDocument struct {
 	// contract v2 only.
 	Routing *documentRouting `json:"routing,omitempty"`
 
-	// routing is the routing inputs read by the same refresh as the
-	// accounts. Never serialized: it travels next to the cached bytes.
-	routing routingSnapshot
+	usageMetadata `json:"-"`
+}
+
+// usageMetadata travels with the base bytes, never in the v1 document.
+type usageMetadata struct {
+	routing  routingSnapshot
+	weekly   map[string]quotaGroup
+	lastGood map[int]lastGoodQuota
 }
 
 type clientIdentity struct {
@@ -64,21 +69,18 @@ type usageAccount struct {
 	Supported     bool         `json:"supported"`
 	Error         string       `json:"error,omitempty"`
 	Groups        []quotaGroup `json:"groups"`
-
-	// Stale is set when the last read failed and Groups holds the last good
-	// read instead; Error then carries the failure. LastGoodAt is the time of
-	// that good read and StaleSince the first failed read after it (RFC 3339).
-	// Contract v2 only. All three are omitted while reads succeed.
-	Stale      bool   `json:"stale,omitempty"`
-	LastGoodAt string `json:"lastGoodAt,omitempty"`
-	StaleSince string `json:"staleSince,omitempty"`
-
+	// Historical readings are attached at serve time for contract v2 only.
+	LastGood    *lastGoodQuota `json:"lastGood,omitempty"`
+	observation quotaObservation
 	// Priority, Weight and Routing are attached at serve time for contract
 	// v2 only; the cached document never carries them, so v1 stays
 	// byte-compatible.
 	Priority *int            `json:"priority,omitempty"`
 	Weight   *int64          `json:"weight,omitempty"`
 	Routing  *accountRouting `json:"routing,omitempty"`
+	// Tokens is cumulative total tokens per model since plugin load, attached
+	// at serve time for contract v2 only, like Priority, Weight and Routing.
+	Tokens map[string]int64 `json:"tokens,omitempty"`
 }
 
 type quotaGroup struct {
@@ -87,9 +89,6 @@ type quotaGroup struct {
 	RemainingFraction float64      `json:"remainingFraction"`
 	ResetTime         string       `json:"resetTime,omitempty"`
 	Models            []quotaModel `json:"models,omitempty"`
-	// Stale marks numbers that are not current: the group comes from the
-	// last good read, or its reset time has passed. Contract v2 only.
-	Stale bool `json:"stale,omitempty"`
 	// Pace is attached at serve time for contract v2 only; the cached
 	// document never carries it, so v1 stays byte-compatible.
 	Pace *quotaPace `json:"pace,omitempty"`
@@ -142,19 +141,14 @@ func accountStatus(file authFile) string {
 	return "active"
 }
 
-// buildUsage assembles the quota document for every credential the host knows
-// about, reading each provider through the fixed management passthrough.
-//
-// buildUsage keeps no memory between calls. The usage route calls
-// buildUsageWith with the current plugin state's last good store.
-func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
-	return buildUsageWith(ctx, cfg, newLastGoodStore(), time.Now())
-}
+const (
+	baseQuotaBudget = 60 * time.Second
+	weeklyBudget    = 2 * time.Second
+)
 
-// buildUsageWith is buildUsage with an explicit last good store and clock. A
-// failed read of an account with a recent good read serves that read, marked
-// stale, instead of no groups.
-func buildUsageWith(ctx context.Context, cfg pluginConfig, store *lastGoodStore, now time.Time) (usageDocument, error) {
+func buildUsage(parent context.Context, cfg pluginConfig) (usageDocument, error) {
+	ctx, cancel := context.WithTimeout(parent, baseQuotaBudget)
+	defer cancel()
 	files, err := cfg.fetchAuthFiles(ctx)
 	if err != nil {
 		return usageDocument{}, err
@@ -162,7 +156,7 @@ func buildUsageWith(ctx context.Context, cfg pluginConfig, store *lastGoodStore,
 
 	doc := usageDocument{
 		SchemaVersion: 1,
-		GeneratedAt:   now.UTC().Format(time.RFC3339),
+		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 		Accounts:      []usageAccount{},
 		Unsupported:   []string{},
 	}
@@ -175,10 +169,12 @@ func buildUsageWith(ctx context.Context, cfg pluginConfig, store *lastGoodStore,
 	// provider-level estimate; they never hold up the quota document.
 	routing.models = authModelsWithin(authModelsWait)
 
-	maxAge := cfg.lastGoodMaxAge()
-	present := map[string]bool{}
+	var weeklyFiles []authFile
 	unsupported := map[string]bool{}
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return usageDocument{}, err
+		}
 		routing.inputs[file.AuthIndex] = routingInputFor(file)
 		provider := normalizeProvider(file.Provider)
 		if provider == "" {
@@ -211,46 +207,39 @@ func buildUsageWith(ctx context.Context, cfg pluginConfig, store *lastGoodStore,
 		// A single credential failing must not fail the whole document. The
 		// reason is reported per account, mirroring the sidecar, so an expired
 		// login is visible rather than silently showing no quota.
-		//
-		// Status and availability do not matter here: an account in a short
-		// cooldown (status "error", unavailable) still has quota and still
-		// appears with its groups.
-		key := lastGoodKey(provider, file)
-		present[key] = true
-		groups, errQuota := fetchQuota(ctx, cfg, provider, file)
-		if errQuota == nil && len(groups) == 0 {
-			errQuota = errNoQuotaGroups
+		if provider == "antigravity" {
+			weeklyFiles = append(weeklyFiles, file)
 		}
-		if errQuota == nil {
-			account.Groups = groups
-			store.record(key, groups, now)
-			// Only real observations feed the pace history; a failed read
-			// says nothing about consumption.
-			paceStore.recordGroups(file.AuthIndex, groups, now, cfg.paceLookback())
-		} else {
+		account.observation.key = identityForQuota(provider, file)
+		groups, errQuota := fetchQuota(ctx, cfg, provider, file)
+		if errQuota != nil {
 			account.Error = errQuota.Error()
-			if last, at, since, ok := store.fallback(key, now, maxAge); ok {
-				for i := range last {
-					last[i].Stale = true
-				}
-				account.Groups = last
-				account.Stale = true
-				account.LastGoodAt = at.UTC().Format(time.RFC3339)
-				account.StaleSince = since.UTC().Format(time.RFC3339)
-			}
-			// Without a recent good read Groups stays an empty slice: never
-			// null, and never made-up numbers.
+			account.observation.temporary = temporaryQuotaFailure(errQuota)
+		} else if len(groups) > 0 {
+			// Groups stays an empty slice otherwise, never null.
+			account.Groups = groups
+			account.observation.at = time.Now()
 		}
 		doc.Accounts = append(doc.Accounts, account)
 	}
-	store.prune(present, now, maxAge)
 
+	// Do not publish even the early observations of a truncated refresh.
+	if err := ctx.Err(); err != nil {
+		return usageDocument{}, err
+	}
+	cancel()
+	for _, account := range doc.Accounts {
+		if len(account.Groups) > 0 {
+			paceStore.recordGroups(account.AuthIndex, account.Groups, account.observation.at, cfg.paceLookback())
+		}
+	}
 	for provider := range unsupported {
 		doc.Unsupported = append(doc.Unsupported, provider)
 	}
 	sort.Strings(doc.Unsupported)
-	paceStore.prune(now, cfg.paceLookback())
+	paceStore.prune(time.Now(), cfg.paceLookback())
 	doc.routing = routing
+	doc.weekly = fetchWeeklyQuotas(parent, cfg, weeklyFiles)
 	return doc, nil
 }
 
@@ -289,13 +278,10 @@ func simpleGroup(id, label string, remaining float64, resetTime string) quotaGro
 	}
 }
 
-// errNoQuotaGroups reports a read that succeeded but carried no quota window.
-var errNoQuotaGroups = errors.New("no quota groups reported")
-
 // providerFailure describes an upstream refusal in a form safe to show a
 // client: a status code, never the response body.
 func providerFailure(status int) error {
-	return fmt.Errorf("provider API failed: %d", status)
+	return quotaHTTPError{status: status}
 }
 
 // rulesFor returns the window rules for a provider: the configured ones when
@@ -619,15 +605,32 @@ func fetchXAIQuota(ctx context.Context, cfg pluginConfig, authIndex string) ([]q
 
 // ---- Antigravity ----
 
+const defaultAntigravityUserAgent = "antigravity/cli/1.5.29"
+
 type antigravityBucket struct {
 	ModelID           string  `json:"modelId"`
 	RemainingFraction float64 `json:"remainingFraction"`
 	ResetTime         string  `json:"resetTime"`
 }
 
-// fetchAntigravityQuota reads per-model quota. The model catalogue is the
-// authoritative source because it reports every model the account can use; the
-// project-scoped endpoint covers only provisioned buckets and is the fallback.
+type antigravitySummaryBucket struct {
+	BucketID          string   `json:"bucketId"`
+	DisplayName       string   `json:"displayName"`
+	Window            string   `json:"window"`
+	ResetTime         string   `json:"resetTime"`
+	RemainingFraction *float64 `json:"remainingFraction"`
+}
+
+type antigravitySummaryGroup struct {
+	DisplayName string                     `json:"displayName"`
+	Buckets     []antigravitySummaryBucket `json:"buckets"`
+}
+
+type antigravitySummaryPayload struct {
+	Groups []antigravitySummaryGroup `json:"groups"`
+}
+
+// The model catalogue is authoritative; project quota is only a fallback.
 func fetchAntigravityQuota(ctx context.Context, cfg pluginConfig, file authFile) ([]quotaGroup, error) {
 	groups, err := fetchAntigravityModelQuota(ctx, cfg, file.AuthIndex)
 	if err == nil && len(groups) > 0 {
@@ -639,6 +642,191 @@ func fetchAntigravityQuota(ctx context.Context, cfg pluginConfig, file authFile)
 		}
 	}
 	return groups, err
+}
+
+// A single optional budget starts only after all providers have their base quota.
+func fetchWeeklyQuotas(parent context.Context, cfg pluginConfig, files []authFile) map[string]quotaGroup {
+	if len(files) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(parent, weeklyBudget)
+	defer cancel()
+	weekly := make(map[string]quotaGroup)
+	for _, file := range files {
+		if ctx.Err() != nil {
+			break
+		}
+		// Order overlapping generations by request start, not response arrival.
+		at := time.Now()
+		summary, err := fetchAntigravityWeeklySummary(ctx, cfg, file.AuthIndex, strings.TrimSpace(file.ProjectID))
+		if ctx.Err() != nil {
+			break
+		}
+		if err == nil {
+			summary.recordPace(file.AuthIndex, at, cfg)
+			weekly[file.AuthIndex] = summary.quotaGroup
+		}
+	}
+	return weekly
+}
+
+func fetchAntigravityWeeklySummary(ctx context.Context, cfg pluginConfig, authIndex, projectID string) (*weeklySummary, error) {
+	data := "{}"
+	if projectID != "" {
+		body, err := json.Marshal(map[string]string{"project": projectID})
+		if err != nil {
+			return nil, err
+		}
+		data = string(body)
+	}
+	ua := firstNonEmpty(strings.TrimSpace(cfg.advanced.AntigravityUserAgent), defaultAntigravityUserAgent)
+	resp, err := cfg.managementAPICall(ctx, apiCallRequest{
+		AuthIndex: authIndex,
+		Method:    http.MethodPost,
+		URL:       "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+		Header: map[string]string{
+			"Authorization": "Bearer $TOKEN$",
+			"Content-Type":  "application/json",
+			"User-Agent":    ua,
+		},
+		Data: data,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, providerFailure(resp.StatusCode)
+	}
+
+	var payload antigravitySummaryPayload
+	if err := json.Unmarshal([]byte(resp.Body), &payload); err != nil {
+		return nil, err
+	}
+	group, ok := antigravityWeeklyGroup(payload)
+	if !ok {
+		return nil, fmt.Errorf("no Antigravity weekly quota reported")
+	}
+	return &group, nil
+}
+
+type weeklyBucket struct {
+	quotaModel
+	bucketID string // upstream identity, never a synthesized display label
+	resetAt  time.Time
+}
+
+// time.Parse alone accepts single-digit hours, decimal commas and out-of-range offsets.
+var weeklyResetSyntax = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
+
+func (b antigravitySummaryBucket) weeklyObservation(bucketID, groupName string) (weeklyBucket, bool) {
+	var reset string
+	var resetAt time.Time
+	if weeklyResetSyntax.MatchString(b.ResetTime) {
+		if at, err := time.Parse(time.RFC3339Nano, b.ResetTime); err == nil {
+			reset, resetAt = b.ResetTime, at
+		}
+	}
+	var remaining float64
+	if b.RemainingFraction != nil {
+		remaining = clampFraction(*b.RemainingFraction)
+	} else if reset == "" {
+		// Proto3 can omit an exhausted zero, but only a valid reset is evidence.
+		return weeklyBucket{}, false
+	}
+	groupName = strings.TrimSpace(groupName)
+	id := firstNonEmpty(bucketID, strings.ToLower(strings.ReplaceAll(groupName, " ", "-")))
+	row := quotaModel{ID: id, DisplayName: firstNonEmpty(groupName, strings.TrimSpace(b.DisplayName), id), RemainingFraction: remaining, ResetTime: reset}
+	return weeklyBucket{quotaModel: row, bucketID: bucketID, resetAt: resetAt}, true
+}
+
+func (b weeklyBucket) limitsBefore(other weeklyBucket) bool {
+	if b.RemainingFraction != other.RemainingFraction {
+		return b.RemainingFraction < other.RemainingFraction
+	}
+	if (b.ResetTime == "") != (other.ResetTime == "") {
+		return b.ResetTime != ""
+	}
+	if !b.resetAt.Equal(other.resetAt) {
+		return b.resetAt.Before(other.resetAt)
+	}
+	return b.bucketID != "" && other.bucketID != "" && b.bucketID < other.bucketID
+}
+
+// Keep upstream identities separate from display IDs. A negative row index
+// means the ID was ambiguous or had no usable observation.
+type weeklySummary struct {
+	quotaGroup
+	rows    map[string]int
+	limiter string
+}
+
+func (s *weeklySummary) recordPace(authIndex string, at time.Time, cfg pluginConfig) {
+	if authIndex == "" {
+		return
+	}
+	for id, i := range s.rows {
+		if i < 0 {
+			continue
+		}
+		row := s.Models[i]
+		key := paceKey{authIndex: authIndex, weeklyBucket: id}
+		sample := paceSample{at: at, remaining: row.RemainingFraction, resetAt: parseResetTime(row.ResetTime)}
+		var span time.Duration
+		if id == s.limiter {
+			span = cfg.paceMinSpan()
+		}
+		if pace := paceStore.record(key, sample, cfg.paceLookback(), span); pace != nil {
+			s.Pace = pace
+		}
+	}
+}
+
+// antigravityWeeklyGroup folds all weekly buckets from retrieveUserQuotaSummary
+// (such as gemini-weekly and 3p-weekly) into one "seven-day" group whose
+// remainingFraction is the lowest weekly bucket remaining. Individual weekly
+// buckets are preserved in Models.
+func antigravityWeeklyGroup(payload antigravitySummaryPayload) (weeklySummary, bool) {
+	rows := make(map[string]int)
+	var models []quotaModel
+	var limiting weeklyBucket
+
+	for _, grp := range payload.Groups {
+		for _, bucket := range grp.Buckets {
+			window := strings.ToLower(strings.TrimSpace(bucket.Window))
+			bucketID := strings.TrimSpace(bucket.BucketID)
+			if window != "weekly" && !(window == "" && strings.HasSuffix(strings.ToLower(bucketID), "-weekly")) {
+				continue
+			}
+
+			_, duplicate := rows[bucketID]
+			if bucketID != "" {
+				rows[bucketID] = -1
+			}
+			candidate, ok := bucket.weeklyObservation(bucketID, grp.DisplayName)
+			if !ok {
+				continue
+			}
+			if len(models) == 0 || candidate.limitsBefore(limiting) {
+				limiting = candidate
+			}
+			if bucketID != "" && !duplicate {
+				rows[bucketID] = len(models)
+			}
+			models = append(models, candidate.quotaModel)
+		}
+	}
+
+	if len(models) == 0 {
+		return weeklySummary{}, false
+	}
+	group := quotaGroup{
+		ID:                "seven-day",
+		Label:             "7d Weekly",
+		RemainingFraction: limiting.RemainingFraction,
+		ResetTime:         limiting.ResetTime,
+		Models:            models,
+	}
+	return weeklySummary{quotaGroup: group, rows: rows, limiter: limiting.bucketID}, true
 }
 
 func fetchAntigravityProjectQuota(ctx context.Context, cfg pluginConfig, authIndex, projectID string) ([]quotaGroup, error) {
@@ -688,8 +876,8 @@ func fetchAntigravityProjectQuota(ctx context.Context, cfg pluginConfig, authInd
 type antigravityModelEntry struct {
 	DisplayName string `json:"displayName"`
 	QuotaInfo   *struct {
-		RemainingFraction *float64 `json:"remainingFraction"`
-		ResetTime         string   `json:"resetTime"`
+		RemainingFraction float64 `json:"remainingFraction"`
+		ResetTime         string  `json:"resetTime"`
 	} `json:"quotaInfo"`
 }
 
@@ -759,13 +947,13 @@ func decodeAntigravityModels(raw json.RawMessage) ([]quotaModel, error) {
 		if err := decoder.Decode(&entry); err != nil {
 			return nil, err
 		}
-		if entry.QuotaInfo == nil || entry.QuotaInfo.RemainingFraction == nil {
+		if entry.QuotaInfo == nil {
 			continue
 		}
 		models = append(models, quotaModel{
 			ID:                id,
 			DisplayName:       firstNonEmpty(entry.DisplayName, id),
-			RemainingFraction: clampFraction(*entry.QuotaInfo.RemainingFraction),
+			RemainingFraction: clampFraction(entry.QuotaInfo.RemainingFraction),
 			ResetTime:         entry.QuotaInfo.ResetTime,
 		})
 	}

@@ -159,7 +159,7 @@ func newPluginState(cfg pluginConfig, err error) *pluginState {
 		cfg:      cfg,
 		err:      err,
 		cache:    newTTLCache(),
-		lastGood: newLastGoodStore(),
+		lastGood: &lastGoodStore{},
 	}
 }
 
@@ -527,7 +527,7 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 		}
 	}
 
-	extras := usageExtras{paceMinSpan: cfg.paceMinSpan()}
+	extras := usageExtras{paceMinSpan: cfg.paceMinSpan(), lastGoodMaxAge: cfg.lastGoodMaxAge()}
 	// The session lookup is a cheap in-process host call made per request, so
 	// clients with different sessions still share one upstream fetch.
 	if contract >= contractLatest {
@@ -541,7 +541,8 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// Waiters share the base and optional phases, plus a margin for assembly.
+	ctx, cancel := context.WithTimeout(context.Background(), baseQuotaBudget+weeklyBudget+time.Second)
 	defer cancel()
 
 	// Concurrent misses share one build; each caller then attaches its own
@@ -554,31 +555,32 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 			return nil, nil, err
 		}
 		encoded, err := json.Marshal(doc)
-		return encoded, doc.routing, err
+		if err == nil {
+			doc.lastGood = st.lastGood.update(doc.Accounts, time.Now(), extras.lastGoodMaxAge)
+		}
+		return encoded, doc.usageMetadata, err
 	})
 	if err != nil {
 		return okEnvelope(jsonResponse(http.StatusBadGateway, map[string]string{"error": "upstream usage is unavailable"}))
 	}
-	extras.routing, _ = meta.(routingSnapshot)
+	extras.usageMetadata, _ = meta.(usageMetadata)
 	return okEnvelope(rawJSONResponse(http.StatusOK,
 		shapeForContract(encoded, contract, client, storedAt, ttl, extras), contract))
 }
 
 // usageBuilder reads the upstream quota document; tests wrap it.
-var usageBuilder = func(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
-	return buildUsageWith(ctx, cfg, currentState().lastGood, time.Now())
-}
+var usageBuilder = buildUsage
 
 // usageExtras carries what contract v2 attaches per request, outside the
 // shared cache.
 type usageExtras struct {
 	// paceMinSpan is the shortest history a pace is published for; zero
 	// publishes no pace at all.
-	paceMinSpan time.Duration
+	paceMinSpan    time.Duration
+	lastGoodMaxAge time.Duration
 	// session is the requesting session's binding, nil when not asked for.
 	session *sessionBinding
-	// routing is the routing inputs of the refresh that produced the body.
-	routing routingSnapshot
+	usageMetadata
 	// model is the routed model the request asked about, alias resolved;
 	// empty for a provider-level routing estimate.
 	model string
@@ -589,16 +591,16 @@ type usageExtras struct {
 // authenticated client hint and the per-window pace.
 func shapeForContract(encoded []byte, contract int, client authenticatedClient, storedAt time.Time, ttl time.Duration, extras usageExtras) []byte {
 	if contract < contractLatest {
-		return withoutLastGood(encoded)
+		return encoded
 	}
 
 	var doc usageDocument
 	if err := json.Unmarshal(encoded, &doc); err != nil {
 		return encoded
 	}
-	markPassedResets(&doc, time.Now())
+	now := time.Now()
 	doc.Client = &clientIdentity{KeyHint: client.KeyHint}
-	doc.Models = tokenModelSnapshot()
+	doc.Models = tokenModelSnapshot(doc.Accounts)
 	doc.Cache = &cacheInfo{
 		UpdatedAt: storedAt.UTC().Format(time.RFC3339),
 		Stale:     false,
@@ -607,7 +609,16 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 	if extras.paceMinSpan > 0 {
 		attachPace(&doc, paceStore, extras.paceMinSpan)
 	}
-	attachRouting(&doc, extras.routing, time.Now(), extras.model)
+	for i := range doc.Accounts {
+		a := &doc.Accounts[i]
+		if prior, ok := extras.lastGood[i]; ok {
+			a.LastGood = prior.visible(now, extras.lastGoodMaxAge)
+		}
+		if g, ok := extras.weekly[a.AuthIndex]; ok && a.Provider == "antigravity" {
+			a.Groups = append(a.Groups, g)
+		}
+	}
+	attachRouting(&doc, extras.routing, now, extras.model)
 	doc.Session = extras.session
 
 	patched, err := json.Marshal(doc)
