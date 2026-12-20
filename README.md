@@ -119,6 +119,12 @@ Each account on v2 also carries `tokens`: model id to cumulative `total` tokens
 for that credential since plugin load, counted the same way as `models`. The
 field is left out until the account has token usage.
 
+On v2, Codex accounts can include `planType` (`"pro"` or `"promax"`).
+The bridge reads `id_token.plan_type` from the existing management
+`auth-files` response and omits the field for unknown or missing plans.
+Other token metadata stays private. The plan does not affect routing,
+account weights or quota calculations.
+
 `usage` on v2 adds a `pace` object to every quota group with enough history:
 
 ```json
