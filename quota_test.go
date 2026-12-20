@@ -732,3 +732,112 @@ func TestXAIInUsageDocument(t *testing.T) {
 	}
 	requireXAIWeekly(t, account.Groups, nil, 0.96, "2026-11-17T00:00:00Z")
 }
+
+func TestAntigravityWeeklyGroupPicksLowestWeeklyBucket(t *testing.T) {
+	raw := []byte(`{
+		"groups": [
+			{
+				"displayName": "Gemini Models",
+				"buckets": [
+					{
+						"bucketId": "gemini-weekly",
+						"displayName": "Weekly Limit Remaining",
+						"window": "weekly",
+						"resetTime": "2026-12-17T11:47:45Z",
+						"remainingFraction": 0.64576334
+					},
+					{
+						"bucketId": "gemini-5h",
+						"displayName": "Five Hour Limit Remaining",
+						"window": "5h",
+						"resetTime": "2026-12-12T03:58:24Z",
+						"remainingFraction": 0.15
+					}
+				]
+			},
+			{
+				"displayName": "Claude and GPT models",
+				"buckets": [
+					{
+						"bucketId": "3p-weekly",
+						"displayName": "Weekly Limit Remaining",
+						"window": "weekly",
+						"remainingFraction": 1
+					},
+					{
+						"bucketId": "3p-5h",
+						"displayName": "Five Hour Limit Remaining",
+						"window": "5h",
+						"remainingFraction": 0.10
+					}
+				]
+			}
+		]
+	}`)
+
+	var payload antigravitySummaryPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	group, ok := antigravityWeeklyGroup(payload)
+	if !ok {
+		t.Fatal("expected weekly group")
+	}
+	if group.ID != "seven-day" || group.Label != "7d Weekly" {
+		t.Fatalf("group id/label = %q/%q, want seven-day/7d Weekly", group.ID, group.Label)
+	}
+	if group.RemainingFraction != 0.64576334 {
+		t.Fatalf("remainingFraction = %v, want 0.64576334 (5h buckets must be ignored)", group.RemainingFraction)
+	}
+	if group.ResetTime != "2026-12-17T11:47:45Z" {
+		t.Fatalf("resetTime = %q, want 2026-12-17T11:47:45Z", group.ResetTime)
+	}
+	if len(group.Models) != 2 {
+		t.Fatalf("models count = %d, want 2 weekly buckets", len(group.Models))
+	}
+	if group.Models[0].ID != "gemini-weekly" || group.Models[1].ID != "3p-weekly" {
+		t.Fatalf("models = %+v, want gemini-weekly and 3p-weekly", group.Models)
+	}
+}
+
+func TestAntigravityWeeklyGroupTreatsOmittedZeroAsExhausted(t *testing.T) {
+	raw := []byte(`{
+		"groups": [
+			{
+				"displayName": "Gemini Models",
+				"buckets": [
+					{
+						"bucketId": "gemini-weekly",
+						"window": "weekly",
+						"resetTime": "2026-12-17T11:47:45Z"
+					}
+				]
+			},
+			{
+				"displayName": "Claude and GPT models",
+				"buckets": [
+					{
+						"bucketId": "3p-weekly",
+						"window": "weekly",
+						"remainingFraction": 0.9
+					}
+				]
+			}
+		]
+	}`)
+
+	var payload antigravitySummaryPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	group, ok := antigravityWeeklyGroup(payload)
+	if !ok {
+		t.Fatal("expected weekly group")
+	}
+	if group.RemainingFraction != 0 {
+		t.Fatalf("remainingFraction = %v, want 0 for exhausted bucket", group.RemainingFraction)
+	}
+	if group.ResetTime != "2026-12-17T11:47:45Z" {
+		t.Fatalf("resetTime = %q, want 2026-12-17T11:47:45Z", group.ResetTime)
+	}
+}
