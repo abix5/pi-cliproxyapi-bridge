@@ -109,6 +109,44 @@ section (`keyHint`). Only v2 can include an optional Antigravity `seven-day`
 group. Both contracts share one refresh; v1 returns the original bytes even
 when a weekly summary is available.
 
+After a temporary quota failure (HTTP 408, 429, 5xx or a request timeout),
+v2 can include an account's last successful base reading in `lastGood`.
+The live response keeps its error and empty base groups.
+
+```json
+{
+  "provider": "codex",
+  "error": "provider API failed: 429",
+  "groups": [],
+  "lastGood": {
+    "observedAt": "2026-12-20T12:00:00Z",
+    "groups": [{"id": "primary-window", "remainingFraction": 0.72,
+                "resetTime": "2026-12-24T00:00:00Z"}]
+  }
+}
+```
+
+Use `groups` for current decisions. Clients that opt into history choose
+their own age limit from `observedAt` (UTC RFC 3339). Repeated failures
+preserve that timestamp. Historical groups have no pace forecast. The
+bridge checks age and reset times on every response, including cache hits,
+and omits `lastGood` when no groups remain. Antigravity's optional weekly
+summary is independent. A fresh weekly group can still appear in live
+`groups` during a base failure. Weekly summaries never enter history.
+
+History stays in memory, with one base reading per account and configuration.
+The key includes the Antigravity project or Codex workspace when supplied.
+The bridge stores a digest of the account field because it can contain an
+API key. An auth index alone cannot establish identity. Removed, replaced,
+disabled or ambiguous accounts lose their history. An Antigravity project
+401 or 403 clears history even if the model request was rate limited.
+
+An empty successful response cannot replace a confirmed reading or advance
+its timestamp. Explicit zeros count. An omitted Antigravity fraction needs
+a valid reset time to count as exhausted. As models reset, the bridge
+removes them from history and recomputes the minimum remaining fraction
+and earliest reset from the surviving models. Contract v1 is unchanged.
+
 `usage` on v2 also carries `models`: per-provider, per-model token totals
 (`input`, `output`, `reasoning`, `cached`, `total`) collected from the proxy's
 `usage.handle` records. The totals count up from plugin load, so a client diffs
@@ -484,6 +522,7 @@ Leave `advanced` empty unless a URL, secret source, or cache TTL must differ:
 | `cpam_admin_key_env` / `cpam_admin_key_file` | unset |
 | `usage_ttl_seconds` | `120` |
 | `capabilities_ttl_seconds` | `300` |
+| `last_good_max_age_seconds` | `86400` seconds (default and maximum, zero selects the default, negative disables history) |
 | `xai_client_version` | `1.0.13` (sent as `x-grok-client-version`) |
 | `antigravity_user_agent` | `antigravity/cli/1.5.29` (also for blank input; summary `User-Agent` only) |
 | `pace_lookback_minutes` | `60` (quota history the burn rate is fitted over) |

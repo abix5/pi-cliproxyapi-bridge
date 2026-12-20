@@ -49,6 +49,10 @@ type advancedConfig struct {
 	CapabilitiesTTLSeconds int    `json:"capabilities_ttl_seconds"`
 	PublicBaseURL          string `json:"public_base_url"`
 
+	// LastGoodMaxAgeSeconds limits optional v2 history. Zero selects one
+	// day. Negative values disable it.
+	LastGoodMaxAgeSeconds int `json:"last_good_max_age_seconds"`
+
 	// XAIClientVersion is sent as x-grok-client-version on the xAI billing
 	// read. Grok rejects clients it considers too old, so a deployment can
 	// raise it without a new release.
@@ -168,6 +172,7 @@ func defaultAdvanced() advancedConfig {
 		// more briefly and simply re-read this document.
 		UsageTTLSeconds:        120,
 		CapabilitiesTTLSeconds: 300,
+		LastGoodMaxAgeSeconds:  defaultLastGoodMaxAgeSeconds,
 		XAIClientVersion:       "1.0.13",
 		AntigravityUserAgent:   "antigravity/cli/1.5.29",
 		PaceLookbackMinutes:    60,
@@ -247,6 +252,9 @@ func parseConfig(raw []byte) (pluginConfig, error) {
 	// overflow an enormous value into a negative one.
 	adv.UsageTTLSeconds = min(adv.UsageTTLSeconds, maxTTLSeconds)
 	adv.CapabilitiesTTLSeconds = min(adv.CapabilitiesTTLSeconds, maxTTLSeconds)
+	if adv.LastGoodMaxAgeSeconds == 0 {
+		adv.LastGoodMaxAgeSeconds = fallback.LastGoodMaxAgeSeconds
+	}
 	adv.XAIClientVersion = strings.TrimSpace(adv.XAIClientVersion)
 	if adv.XAIClientVersion == "" {
 		adv.XAIClientVersion = fallback.XAIClientVersion
@@ -288,6 +296,18 @@ func (c pluginConfig) paceLookback() time.Duration {
 
 func (c pluginConfig) paceMinSpan() time.Duration {
 	return time.Duration(c.advanced.PaceMinMinutes) * time.Minute
+}
+
+// The retention ceiling also bounds conversion to time.Duration.
+const defaultLastGoodMaxAgeSeconds = 24 * 60 * 60
+
+// lastGoodMaxAge is the maximum age of a last good quota read. Zero means the
+// fallback is off.
+func (c pluginConfig) lastGoodMaxAge() time.Duration {
+	if c.advanced.LastGoodMaxAgeSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(min(c.advanced.LastGoodMaxAgeSeconds, defaultLastGoodMaxAgeSeconds)) * time.Second
 }
 
 func (c pluginConfig) allowAll() bool {

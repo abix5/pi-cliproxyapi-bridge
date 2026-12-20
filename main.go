@@ -149,10 +149,18 @@ type pluginState struct {
 	err error
 	// cache holds the rendered usage and well-known documents.
 	cache *ttlCache
+	// lastGood holds the last good quota groups per account for this
+	// configuration generation.
+	lastGood *lastGoodStore
 }
 
 func newPluginState(cfg pluginConfig, err error) *pluginState {
-	return &pluginState{cfg: cfg, err: err, cache: newTTLCache()}
+	return &pluginState{
+		cfg:      cfg,
+		err:      err,
+		cache:    newTTLCache(),
+		lastGood: &lastGoodStore{},
+	}
 }
 
 var (
@@ -519,7 +527,7 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 		}
 	}
 
-	extras := usageExtras{paceMinSpan: cfg.paceMinSpan()}
+	extras := usageExtras{paceMinSpan: cfg.paceMinSpan(), lastGoodMaxAge: cfg.lastGoodMaxAge()}
 	// The session lookup is a cheap in-process host call made per request, so
 	// clients with different sessions still share one upstream fetch.
 	if contract >= contractLatest {
@@ -547,6 +555,9 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 			return nil, nil, err
 		}
 		encoded, err := json.Marshal(doc)
+		if err == nil {
+			doc.lastGood = st.lastGood.update(doc.Accounts, time.Now(), extras.lastGoodMaxAge)
+		}
 		return encoded, doc.usageMetadata, err
 	})
 	if err != nil {
@@ -565,7 +576,8 @@ var usageBuilder = buildUsage
 type usageExtras struct {
 	// paceMinSpan is the shortest history a pace is published for; zero
 	// publishes no pace at all.
-	paceMinSpan time.Duration
+	paceMinSpan    time.Duration
+	lastGoodMaxAge time.Duration
 	// session is the requesting session's binding, nil when not asked for.
 	session *sessionBinding
 	usageMetadata
@@ -586,6 +598,7 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 	if err := json.Unmarshal(encoded, &doc); err != nil {
 		return encoded
 	}
+	now := time.Now()
 	doc.Client = &clientIdentity{KeyHint: client.KeyHint}
 	doc.Models = tokenModelSnapshot(doc.Accounts)
 	doc.Cache = &cacheInfo{
@@ -598,11 +611,14 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 	}
 	for i := range doc.Accounts {
 		a := &doc.Accounts[i]
+		if prior, ok := extras.lastGood[i]; ok {
+			a.LastGood = prior.visible(now, extras.lastGoodMaxAge)
+		}
 		if g, ok := extras.weekly[a.AuthIndex]; ok && a.Provider == "antigravity" {
 			a.Groups = append(a.Groups, g)
 		}
 	}
-	attachRouting(&doc, extras.routing, time.Now(), extras.model)
+	attachRouting(&doc, extras.routing, now, extras.model)
 	doc.Session = extras.session
 
 	patched, err := json.Marshal(doc)
