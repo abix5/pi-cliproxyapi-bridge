@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -709,11 +710,16 @@ type weeklyBucket struct {
 	resetAt  time.Time
 }
 
+// time.Parse alone accepts single-digit hours, decimal commas and out-of-range offsets.
+var weeklyResetSyntax = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
+
 func (b antigravitySummaryBucket) weeklyObservation(bucketID, groupName string) (weeklyBucket, bool) {
-	reset := strings.TrimSpace(b.ResetTime)
-	resetAt, err := time.Parse(time.RFC3339Nano, reset)
-	if err != nil {
-		reset = ""
+	var reset string
+	var resetAt time.Time
+	if weeklyResetSyntax.MatchString(b.ResetTime) {
+		if at, err := time.Parse(time.RFC3339Nano, b.ResetTime); err == nil {
+			reset, resetAt = b.ResetTime, at
+		}
 	}
 	var remaining float64
 	if b.RemainingFraction != nil {
