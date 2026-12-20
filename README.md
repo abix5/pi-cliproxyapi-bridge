@@ -119,11 +119,21 @@ Each account on v2 also carries `tokens`: model id to cumulative `total` tokens
 for that credential since plugin load, counted the same way as `models`. The
 field is left out until the account has token usage.
 
-On v2, Codex accounts can include `planType` (`"pro"` or `"promax"`).
-The bridge reads `id_token.plan_type` from the existing management
-`auth-files` response and omits the field for unknown or missing plans.
-Other token metadata stays private. The plan does not affect routing,
-account weights or quota calculations.
+On v2, Codex accounts can include `planType`. The bridge reads
+`id_token.plan_type` from the existing management `auth-files` response.
+These identifiers match the [Codex plan parser](https://github.com/openai/codex/blob/ad29dc197acc3e38c27f01969b6826214825e188/codex-rs/protocol/src/auth.rs#L74-L81)
+and [subscription labels](https://github.com/openai/codex/blob/ad29dc197acc3e38c27f01969b6826214825e188/codex-rs/tui/src/subscription.rs#L16-L19).
+
+| ChatGPT subscription | `planType` |
+| --- | --- |
+| Plus | `plus` |
+| Pro 100 | `prolite` |
+| Pro 200 | `pro` |
+| Pro 500 | `promax` |
+
+The bridge omits the field for other plans, missing or malformed metadata
+and non-Codex accounts. Other token metadata stays private. The plan does
+not affect routing, account weights or quota calculations.
 
 `usage` on v2 adds a `pace` object to every quota group with enough history:
 

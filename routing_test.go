@@ -286,7 +286,10 @@ func TestUsageCodexPlanTypeIsV2Only(t *testing.T) {
 			{"auth_index":"missing","provider":"codex"},
 			{"auth_index":"null","provider":"codex","id_token":null},
 			{"auth_index":"shared","provider":"codex","id_token":{"plan_type":"pro"}},
-			{"auth_index":"shared","provider":"codex"}]}`))
+			{"auth_index":"shared","provider":"codex"},
+			{"auth_index":"plus","provider":"codex","id_token":{"plan_type":"plus"}},
+			{"auth_index":"lite","provider":"codex","id_token":{"plan_type":" ProLite "}},
+			{"auth_index":"business","provider":"codex","id_token":{"plan_type":"self_serve_business_prolite"}}]}`))
 	})
 	mux.Handle("/v0/management/api-call", fake.server.Config.Handler)
 	server := httptest.NewServer(mux)
@@ -300,10 +303,11 @@ func TestUsageCodexPlanTypeIsV2Only(t *testing.T) {
 	if err := json.Unmarshal(v2, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if len(doc.Accounts) != 10 || bytes.Count(v2, []byte(`"planType"`)) != 3 {
-		t.Fatal("expected planType only on the three recognized Codex accounts")
+	wantPlans := []string{"promax", "pro", "", "", "", "", "", "", "pro", "", "plus", "prolite", ""}
+	if len(doc.Accounts) != len(wantPlans) || bytes.Count(v2, []byte(`"planType"`)) != 5 {
+		t.Fatal("expected planType only on Codex accounts with a recognized individual plan")
 	}
-	for index, want := range map[int]string{0: "promax", 1: "pro", 8: "pro", 9: ""} {
+	for index, want := range wantPlans {
 		if got := doc.Accounts[index].PlanType; got != want {
 			t.Errorf("account %d planType = %q, want %q", index, got, want)
 		}

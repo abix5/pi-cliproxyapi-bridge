@@ -189,7 +189,7 @@ func (p *authPlan) UnmarshalJSON(raw []byte) error {
 	}
 	if err := json.Unmarshal(raw, &token); err == nil {
 		switch plan := strings.ToLower(strings.TrimSpace(token.Plan)); plan {
-		case "pro", "promax":
+		case "plus", "prolite", "pro", "promax":
 			*p = authPlan(plan)
 		}
 	}
