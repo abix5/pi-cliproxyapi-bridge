@@ -174,6 +174,26 @@ type authFile struct {
 	Priority       *flexInt `json:"priority"`
 	Weight         *flexInt `json:"weight"`
 	NextRetryAfter string   `json:"next_retry_after"`
+	// Scope quota history to the workspace reported by management.
+	IDToken *codexIdentity `json:"id_token,omitempty"`
+}
+
+// Read only the workspace ID from management metadata. Opaque tokens or
+// malformed metadata must not break other accounts or enter the cache.
+type codexIdentity struct {
+	AccountID string `json:"chatgpt_account_id"`
+	invalid   bool
+}
+
+func (id *codexIdentity) UnmarshalJSON(raw []byte) error {
+	type fields codexIdentity
+	var decoded fields
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		*id = codexIdentity{invalid: true}
+		return nil
+	}
+	*id = codexIdentity(decoded)
+	return nil
 }
 
 // flexInt decodes an integer the host may write as a number or a numeric

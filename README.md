@@ -134,9 +134,18 @@ and omits `lastGood` when no groups remain. Antigravity's optional weekly
 summary is independent. A fresh weekly group can still appear in live
 `groups` during a base failure. Weekly summaries never enter history.
 
-History is in memory, scoped to one configuration and one reading per
-account. An auth index alone cannot establish identity. Removed, replaced,
-disabled or ambiguous accounts lose their history. Contract v1 is unchanged.
+History stays in memory, with one base reading per account and configuration.
+The key includes the Antigravity project or Codex workspace when supplied.
+The bridge stores a digest of the account field because it can contain an
+API key. An auth index alone cannot establish identity. Removed, replaced,
+disabled or ambiguous accounts lose their history. An Antigravity project
+401 or 403 clears history even if the model request was rate limited.
+
+An empty successful response cannot replace a confirmed reading or advance
+its timestamp. Explicit zeros count. An omitted Antigravity fraction needs
+a valid reset time to count as exhausted. As models reset, the bridge
+removes them from history and recomputes the minimum remaining fraction
+and earliest reset from the surviving models. Contract v1 is unchanged.
 
 `usage` on v2 also carries `models`: per-provider, per-model token totals
 (`input`, `output`, `reasoning`, `cached`, `total`) collected from the proxy's
