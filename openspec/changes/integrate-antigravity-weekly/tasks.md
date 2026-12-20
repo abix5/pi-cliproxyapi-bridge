@@ -22,4 +22,10 @@
 
 ## 5. Combined integration gate
 
-- [ ] 5.1 On the combined tip, run `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, `./build.sh`, `git diff --check <baseline>...HEAD`, and `openspec validate integrate-antigravity-weekly --strict`. Record results with the imported and maintainer commit IDs, verify the diff is scoped, and obtain an independent review confirming all six findings from the #12 review are addressed. Stop for owner review after apply; publish neither the raw PR head nor any change to `main`. Delivery after archive must preserve ancestry; #11 and then #10 remain separate.
+- [x] 5.1 On the combined tip, run `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, `./build.sh`, `git diff --check <baseline>...HEAD`, and `openspec validate integrate-antigravity-weekly --strict`. Record results with the imported and maintainer commit IDs, verify the diff is scoped, and obtain an independent review confirming all six findings from the #12 review are addressed. Stop for owner review after apply; publish neither the raw PR head nor any change to `main`. Delivery after archive must preserve ancestry; #11 and then #10 remain separate.
+
+### Verification record
+
+- Baseline `aa51d92`; v1 fixtures `37ccf2f`; original `c5e939c` preserved via `90f96d1`. Maintainer changes: `bd372a3`, `c68c2a6`, `708f80a`, `0229848`, `288df3b`, `7045c39`, `3c2e510`, `55c1025`.
+- Independent GPT-6.2 Sol review: PASS on `55c1025`, all six findings resolved. The malformed-reset regression failed on `7045c39` and passed on `55c1025`.
+- Post-review PASS: all commands in 5.1, including the plugin build. Diff scoped to weekly quota, associated cache and pace handling, tests, fixtures, and documentation. No live Google API or deployed plugin verification.
