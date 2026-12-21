@@ -601,6 +601,9 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 		if g, ok := extras.weekly[a.AuthIndex]; ok && a.Provider == "antigravity" {
 			a.Groups = append(a.Groups, g)
 		}
+		if a.Provider == "codex" {
+			a.PlanType = string(extras.codexPlans[i])
+		}
 	}
 	attachRouting(&doc, extras.routing, time.Now(), extras.model)
 	doc.Session = extras.session

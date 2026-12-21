@@ -271,6 +271,64 @@ func TestUsageV2PublishesRoutingAndV1IsUnchanged(t *testing.T) {
 	}
 }
 
+func TestUsageCodexPlanTypeIsV2Only(t *testing.T) {
+	resetPaceStore(t)
+	fake := newFakeManagement(t, http.StatusOK, `{"rate_limit":{"primary_window":{"used_percent":12,"reset_at":4070908800,"limit_window_seconds":604800}}}`)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v0/management/auth-files", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"files":[
+			{"auth_index":"max","provider":"codex","weight":1,"id_token":{"plan_type":"promax","chatgpt_account_id":"private-id"}},
+			{"auth_index":"regular","type":"openai","weight":7,"id_token":{"plan_type":" PRO "}},
+			{"auth_index":"other","provider":"xai","id_token":{"plan_type":"promax"}},
+			{"auth_index":"unknown","provider":"codex","id_token":{"plan_type":"private-unknown"}},
+			{"auth_index":"opaque","provider":"codex","id_token":"private-opaque"},
+			{"auth_index":"invalid","provider":"codex","id_token":{"plan_type":42}},
+			{"auth_index":"missing","provider":"codex"},
+			{"auth_index":"null","provider":"codex","id_token":null},
+			{"auth_index":"shared","provider":"codex","id_token":{"plan_type":"pro"}},
+			{"auth_index":"shared","provider":"codex"},
+			{"auth_index":"plus","provider":"codex","id_token":{"plan_type":"plus"}},
+			{"auth_index":"lite","provider":"codex","id_token":{"plan_type":" ProLite "}},
+			{"auth_index":"business","provider":"codex","id_token":{"plan_type":"self_serve_business_prolite"}}]}`))
+	})
+	mux.Handle("/v0/management/api-call", fake.server.Config.Handler)
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	cfg := fake.config(t, "")
+	cfg.advanced.ManagementURL = server.URL + "/v0/management"
+	installState(t, cfg)
+
+	v2 := serveUsage(t, cfg, nil, contractLatest)
+	var doc usageDocument
+	if err := json.Unmarshal(v2, &doc); err != nil {
+		t.Fatal(err)
+	}
+	wantPlans := []string{"promax", "pro", "", "", "", "", "", "", "pro", "", "plus", "prolite", ""}
+	if len(doc.Accounts) != len(wantPlans) || bytes.Count(v2, []byte(`"planType"`)) != 5 {
+		t.Fatal("expected planType only on Codex accounts with a recognized individual plan")
+	}
+	for index, want := range wantPlans {
+		if got := doc.Accounts[index].PlanType; got != want {
+			t.Errorf("account %d planType = %q, want %q", index, got, want)
+		}
+	}
+	for i, want := range []int64{1, 7} {
+		if got := doc.Accounts[i].Weight; got == nil || *got != want {
+			t.Errorf("account %d did not keep its configured weight %d", i, want)
+		}
+	}
+	v1 := serveUsage(t, cfg, nil, contractV1)
+	cached, _, ok := currentState().cache.get("usage")
+	if !ok || !bytes.Equal(v1, cached) || bytes.Contains(v1, []byte("planType")) {
+		t.Fatal("v1 must retain the cached bytes without planType")
+	}
+	for _, body := range [][]byte{v1, v2} {
+		if bytes.Contains(body, []byte("private-")) || bytes.Contains(body, []byte("id_token")) {
+			t.Fatal("unexpected private token metadata in usage")
+		}
+	}
+}
+
 func TestRoutingStrategyFailureDefaultsToRoundRobin(t *testing.T) {
 	resetPaceStore(t)
 	cfg := routingServer(t, http.StatusInternalServerError, "fill-first")
