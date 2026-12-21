@@ -534,7 +534,7 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 	}
 
 	// Waiters share the base and optional phases, plus a margin for assembly.
-	ctx, cancel := context.WithTimeout(context.Background(), baseQuotaBudget+weeklyBudget+time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), baseQuotaBudget+claudePlanBudget+weeklyBudget+time.Second)
 	defer cancel()
 
 	// Concurrent misses share one build; each caller then attaches its own
@@ -598,6 +598,9 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 	}
 	for i := range doc.Accounts {
 		a := &doc.Accounts[i]
+		if a.Provider == "claude" {
+			a.PlanType = extras.claudePlans[i]
+		}
 		if g, ok := extras.weekly[a.AuthIndex]; ok && a.Provider == "antigravity" {
 			a.Groups = append(a.Groups, g)
 		}

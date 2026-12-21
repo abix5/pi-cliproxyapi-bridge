@@ -42,6 +42,10 @@ type usageDocument struct {
 type usageMetadata struct {
 	routing routingSnapshot
 	weekly  map[string]quotaGroup
+
+	// Key by row in this exact document. Auth indices can be absent or
+	// repeated, and one account must never inherit another account's plan.
+	claudePlans map[int]string
 }
 
 type clientIdentity struct {
@@ -77,6 +81,8 @@ type usageAccount struct {
 	// Tokens is cumulative total tokens per model since plugin load, attached
 	// at serve time for contract v2 only, like Priority, Weight and Routing.
 	Tokens map[string]int64 `json:"tokens,omitempty"`
+	// PlanType is optional subscription metadata for contract v2.
+	PlanType string `json:"planType,omitempty"`
 }
 
 type quotaGroup struct {
@@ -149,6 +155,7 @@ func buildUsage(parent context.Context, cfg pluginConfig) (usageDocument, error)
 	if err != nil {
 		return usageDocument{}, err
 	}
+	defer cfg.pruneClaudePlans(files)
 
 	doc := usageDocument{
 		SchemaVersion: 1,
@@ -167,6 +174,7 @@ func buildUsage(parent context.Context, cfg pluginConfig) (usageDocument, error)
 
 	observed := make([]time.Time, len(files))
 	var weeklyFiles []authFile
+	var claudePlanFiles []claudePlanLookup
 	unsupported := map[string]bool{}
 	for i, file := range files {
 		if err := ctx.Err(); err != nil {
@@ -215,6 +223,13 @@ func buildUsage(parent context.Context, cfg pluginConfig) (usageDocument, error)
 			account.Groups = groups
 			observed[i] = time.Now()
 		}
+		if provider == "claude" {
+			claudePlanFiles = append(claudePlanFiles, claudePlanLookup{
+				row:         len(doc.Accounts),
+				name:        file.Name,
+				lastRefresh: file.LastRefresh,
+			})
+		}
 		doc.Accounts = append(doc.Accounts, account)
 	}
 
@@ -223,6 +238,7 @@ func buildUsage(parent context.Context, cfg pluginConfig) (usageDocument, error)
 		return usageDocument{}, err
 	}
 	cancel()
+	doc.claudePlans = fetchClaudePlans(parent, cfg, claudePlanFiles)
 	for i, account := range doc.Accounts {
 		if len(account.Groups) > 0 {
 			paceStore.recordGroups(account.AuthIndex, account.Groups, observed[i], cfg.paceLookback())
