@@ -119,6 +119,26 @@ Each account on v2 also carries `tokens`: model id to cumulative `total` tokens
 for that credential since plugin load, counted the same way as `models`. The
 field is left out until the account has token usage.
 
+On v2, Claude accounts can include `planType`. The bridge reads
+`organization_type` and `rate_limit_tier` from the account's management auth
+file. CLIProxyAPI writes these fields into Claude auth files since v8.1.12,
+from the [Anthropic OAuth token response](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.33/internal/auth/claude/anthropic_auth.go#L489-L490)
+or [profile](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.33/internal/auth/claude/anthropic_auth.go#L512-L513).
+Older auth files have no `planType`.
+
+| Claude subscription | `planType` |
+| --- | --- |
+| Pro | `pro` |
+| Max 5x | `max5x` |
+| Max 20x | `max20x` |
+
+For this lookup, the bridge downloads the credential file through the
+management API, reads only those two plan fields and keeps nothing else. It
+caches the plan per file until `last_refresh` changes or six hours pass, retries
+a failed lookup after ten minutes and bounds each download to three seconds.
+Plan enrichment runs after base quota reads with a separate ten-second total
+budget.
+
 `usage` on v2 adds a `pace` object to every quota group with enough history:
 
 ```json
