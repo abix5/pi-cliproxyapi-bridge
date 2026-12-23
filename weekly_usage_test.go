@@ -47,19 +47,19 @@ func weeklyHost(t *testing.T, files []authFile, call func(context.Context, apiCa
 	t.Helper()
 	resetPaceStore(t)
 	cfg := defaultConfig()
-	cfg.advanced.ManagementURL = "http://management.test/v0/management"
+	cfg.advanced.ManagementURL = "http://management.test/v8/management"
 	t.Setenv(cfg.advanced.ManagementKeyEnv, "test-management")
 	saved := httpClient
 	t.Cleanup(func() { httpClient = saved })
 	httpClient = &http.Client{Timeout: saved.Timeout, Transport: quotaTransport(func(r *http.Request) (any, error) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /v0/management/api-keys":
-			return json.RawMessage(`{"api-keys":["test-client"]}`), nil
-		case "GET /v0/management/auth-files":
+		case "GET /v8/management/config/access/api-keys":
+			return json.RawMessage(`["test-client"]`), nil
+		case "GET /v8/management/credentials":
 			return authFilesResponse{Files: files}, nil
-		case "GET /v0/management/routing/strategy":
-			return json.RawMessage(`{"strategy":"fill-first"}`), nil
-		case "POST /v0/management/api-call":
+		case "GET /v8/management/config/routing/strategy":
+			return json.RawMessage(`"fill-first"`), nil
+		case "POST /v8/management/requests/api-call":
 			var req apiCallRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				return nil, err

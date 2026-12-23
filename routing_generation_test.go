@@ -19,17 +19,17 @@ func generationServer(t *testing.T, files string) pluginConfig {
 	t.Helper()
 	fake := newFakeManagement(t, http.StatusOK, xaiPaceBody(10, time.Now().Add(48*time.Hour)))
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v0/management/auth-files", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v8/management/credentials", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(files))
 	})
-	mux.HandleFunc("/v0/management/routing/strategy", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]string{"strategy": "round-robin"})
+	mux.HandleFunc("/v8/management/config/routing/strategy", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode("round-robin")
 	})
-	mux.Handle("/v0/management/api-call", fake.server.Config.Handler)
+	mux.Handle("/v8/management/requests/api-call", fake.server.Config.Handler)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	cfg := fake.config(t, "")
-	cfg.advanced.ManagementURL = server.URL + "/v0/management"
+	cfg.advanced.ManagementURL = server.URL + "/v8/management"
 	return cfg
 }
 

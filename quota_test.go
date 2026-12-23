@@ -452,7 +452,7 @@ func TestAntigravityGroupOrderIsStable(t *testing.T) {
 const xaiTestManagementKey = "test-management-key"
 
 // fakeManagement stands in for the CLIProxyAPI management API. It answers the
-// fixed /api-call passthrough with a canned upstream status and body, and
+// fixed /requests/api-call passthrough with a canned upstream status and body, and
 // records the request the plugin sent.
 type fakeManagement struct {
 	server *httptest.Server
@@ -464,7 +464,7 @@ func newFakeManagement(t *testing.T, status int, body string) *fakeManagement {
 	t.Helper()
 	fake := &fakeManagement{}
 	fake.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v0/management/api-call" || r.Method != http.MethodPost {
+		if r.URL.Path != "/v8/management/requests/api-call" || r.Method != http.MethodPost {
 			http.NotFound(w, r)
 			return
 		}
@@ -494,7 +494,7 @@ func (f *fakeManagement) config(t *testing.T, advanced string) pluginConfig {
 	if err := json.Unmarshal([]byte(advanced), &overrides); err != nil {
 		t.Fatalf("advanced: %v", err)
 	}
-	overrides["management_url"] = f.server.URL + "/v0/management"
+	overrides["management_url"] = f.server.URL + "/v8/management"
 	overrides["management_key_env"] = "PI_BRIDGE_TEST_MANAGEMENT_KEY"
 	blob, err := json.Marshal(overrides)
 	if err != nil {
@@ -707,15 +707,15 @@ func TestXAIMalformedPayloadFails(t *testing.T) {
 func TestXAIInUsageDocument(t *testing.T) {
 	fake := newFakeManagement(t, http.StatusOK, xaiBillingSample)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v0/management/auth-files", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v8/management/credentials", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(authFilesResponse{Files: []authFile{{AuthIndex: "xai-1", Provider: "xai"}}})
 	})
-	mux.Handle("/v0/management/api-call", fake.server.Config.Handler)
+	mux.Handle("/v8/management/requests/api-call", fake.server.Config.Handler)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
 	cfg := fake.config(t, "")
-	cfg.advanced.ManagementURL = server.URL + "/v0/management"
+	cfg.advanced.ManagementURL = server.URL + "/v8/management"
 	doc, err := buildUsage(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("buildUsage: %v", err)
