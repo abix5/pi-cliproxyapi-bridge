@@ -19,8 +19,8 @@ import (
 // strategy spreads requests across that tier.
 //
 // Priority, weight, credential id and cooldown deadline come from the
-// management auth-files list on each upstream refresh, and the strategy from
-// the management routing/strategy endpoint. Nothing here runs on the request
+// management credentials list on each upstream refresh, and the strategy from
+// the management config/routing/strategy endpoint. Nothing here runs on the request
 // routing path: the view is computed when a contract v2 usage document is
 // served.
 
@@ -57,7 +57,7 @@ type documentRouting struct {
 	Strategy string `json:"strategy"`
 }
 
-// routingInput is what the auth-files list says about one credential.
+// routingInput is what the credentials list says about one credential.
 type routingInput struct {
 	id             string
 	provider       string

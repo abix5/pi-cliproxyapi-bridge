@@ -120,7 +120,7 @@ for that credential since plugin load, counted the same way as `models`. The
 field is left out until the account has token usage.
 
 On v2, Codex accounts can include `planType`. The bridge reads
-`id_token.plan_type` from the existing management `auth-files` response.
+`id_token.plan_type` from the existing management `credentials` response.
 These identifiers match the [Codex plan parser](https://github.com/openai/codex/blob/ad29dc197acc3e38c27f01969b6826214825e188/codex-rs/protocol/src/auth.rs#L74-L81)
 and [subscription labels](https://github.com/openai/codex/blob/ad29dc197acc3e38c27f01969b6826214825e188/codex-rs/tui/src/subscription.rs#L16-L19).
 
@@ -240,9 +240,9 @@ never changes the host's selection. `share` is the expected fraction of new requ
 `round-robin`, `weight / sum(weights)` under `weighted-round-robin` (a weight of 0
 or less excludes the account there), and `1` for the first account by
 credential id under `fill-first`. Priority, weight, credential id and the
-cooldown deadline are read from the management `auth-files` list on every
+cooldown deadline are read from the management `credentials` list on every
 upstream refresh, and are cached with the document they were read with; the strategy from the management
-`GET /routing/strategy` on the same refresh, reading as `round-robin` when it
+`GET /config/routing/strategy` on the same refresh, reading as `round-robin` when it
 cannot be read. Session affinity still keeps a bound session on its account;
 `session` reports that.
 
@@ -313,7 +313,7 @@ Other providers are listed with `supported: false` and in
 
 `xai` accounts are read from the Grok CLI billing endpoint
 (`cli-chat-proxy.grok.com/v1/billing?format=credits`) through the management
-`/api-call` passthrough with `$TOKEN$`, so the plugin never holds the xAI token;
+`/requests/api-call` passthrough with `$TOKEN$`, so the plugin never holds the xAI token;
 CLIProxyAPI resolves and refreshes it. The result is one `seven-day` window:
 `remainingFraction` is `1 - creditUsagePercent / 100`, and `resetTime` is the end
 of the current weekly period.
@@ -342,7 +342,7 @@ Absence means unknown, not exhausted. No previous weekly value is reused.
 
 For each attempted account the plugin calls
 `POST https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary`
-through `/api-call` with `$TOKEN$` and folds its `weekly` buckets (such as
+through `/requests/api-call` with `$TOKEN$` and folds its `weekly` buckets (such as
 `gemini-weekly` and `3p-weekly`) into a `seven-day` ("7d Weekly") group whose
 `remainingFraction` is the lowest weekly bucket remaining (with individual
 weekly buckets preserved in `models[]`). For equal fractions the earliest
@@ -493,7 +493,7 @@ Leave `advanced` empty unless a URL, secret source, or cache TTL must differ:
 
 | Key | Default |
 | --- | --- |
-| `management_url` | `http://127.0.0.1:8317/v0/management` |
+| `management_url` | `http://127.0.0.1:8317/v8/management` |
 | `management_key_env` | `MANAGEMENT_PASSWORD` |
 | `management_key_file` | unset (takes precedence over the env var) |
 | `cpam_url` | `http://cpa-manager-plus:18317` |
@@ -507,6 +507,11 @@ Leave `advanced` empty unless a URL, secret source, or cache TTL must differ:
 | `aliases` | built-in family aliases; adds, overrides, or (with `""`) disables one |
 | `provider_preference` | `["claude", "codex"]` (tie-break between providers for aliases) |
 | `protected_models` | none beyond the decision plugin's models (names that can never be aliases) |
+
+**Upgrading to 0.12.0:** the bridge now calls only `/v8/management`. If you set
+`management_url` to a `/v0/management` URL, change it to `/v8/management` when you
+upgrade: 0.12.0 does not work with the old value, and CLIProxyAPI removes
+`/v0/management` on 2027-01-01 00:00 UTC.
 
 `pace_lookback_minutes`, `pace_min_minutes`, `provider_preference` and
 `protected_models` are also accepted as `paceLookbackMinutes`, `paceMinMinutes`,

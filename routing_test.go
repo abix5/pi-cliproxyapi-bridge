@@ -212,24 +212,24 @@ func routingServer(t *testing.T, strategyStatus int, strategy string) pluginConf
 	t.Helper()
 	fake := newFakeManagement(t, http.StatusOK, xaiPaceBody(10, time.Now().Add(48*time.Hour)))
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v0/management/auth-files", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v8/management/credentials", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"files":[
 			{"auth_index":"xai-1","id":"one.json","provider":"xai","priority":100,"weight":3},
 			{"auth_index":"xai-2","id":"two.json","provider":"xai","priority":"50"}]}`))
 	})
-	mux.HandleFunc("/v0/management/routing/strategy", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v8/management/config/routing/strategy", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+xaiTestManagementKey {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		w.WriteHeader(strategyStatus)
-		_ = json.NewEncoder(w).Encode(map[string]string{"strategy": strategy})
+		_ = json.NewEncoder(w).Encode(strategy)
 	})
-	mux.Handle("/v0/management/api-call", fake.server.Config.Handler)
+	mux.Handle("/v8/management/requests/api-call", fake.server.Config.Handler)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	cfg := fake.config(t, "")
-	cfg.advanced.ManagementURL = server.URL + "/v0/management"
+	cfg.advanced.ManagementURL = server.URL + "/v8/management"
 	installState(t, cfg)
 	return cfg
 }
@@ -275,7 +275,7 @@ func TestUsageCodexPlanTypeIsV2Only(t *testing.T) {
 	resetPaceStore(t)
 	fake := newFakeManagement(t, http.StatusOK, `{"rate_limit":{"primary_window":{"used_percent":12,"reset_at":4070908800,"limit_window_seconds":604800}}}`)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v0/management/auth-files", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v8/management/credentials", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"files":[
 			{"auth_index":"max","provider":"codex","weight":1,"id_token":{"plan_type":"promax","chatgpt_account_id":"private-id"}},
 			{"auth_index":"regular","type":"openai","weight":7,"id_token":{"plan_type":" PRO "}},
@@ -291,11 +291,11 @@ func TestUsageCodexPlanTypeIsV2Only(t *testing.T) {
 			{"auth_index":"lite","provider":"codex","id_token":{"plan_type":" ProLite "}},
 			{"auth_index":"business","provider":"codex","id_token":{"plan_type":"self_serve_business_prolite"}}]}`))
 	})
-	mux.Handle("/v0/management/api-call", fake.server.Config.Handler)
+	mux.Handle("/v8/management/requests/api-call", fake.server.Config.Handler)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	cfg := fake.config(t, "")
-	cfg.advanced.ManagementURL = server.URL + "/v0/management"
+	cfg.advanced.ManagementURL = server.URL + "/v8/management"
 	installState(t, cfg)
 
 	v2 := serveUsage(t, cfg, nil, contractLatest)

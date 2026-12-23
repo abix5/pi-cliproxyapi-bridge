@@ -54,7 +54,7 @@ func getJSON(ctx context.Context, url, bearer string, out any) error {
 }
 
 // postJSON performs an authenticated upstream POST used only for the fixed
-// management api-call passthrough.
+// management requests/api-call passthrough.
 func postJSON(ctx context.Context, url, bearer string, payload any, out any) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -105,13 +105,11 @@ func (c pluginConfig) fetchAPIKeys(ctx context.Context) ([]string, error) {
 	if key == "" {
 		return nil, fmt.Errorf("management key is not configured")
 	}
-	var resp struct {
-		APIKeys []string `json:"api-keys"`
-	}
-	if err := getJSON(ctx, c.advanced.ManagementURL+"/api-keys", key, &resp); err != nil {
+	var keys []string
+	if err := getJSON(ctx, c.advanced.ManagementURL+"/config/access/api-keys", key, &keys); err != nil {
 		return nil, err
 	}
-	return resp.APIKeys, nil
+	return keys, nil
 }
 
 // fetchModels reads the model list the proxy serves.
@@ -136,7 +134,7 @@ func (c pluginConfig) fetchModels(ctx context.Context) ([]upstreamModel, error) 
 	}
 
 	// The model list lives on the proxy root, not under the management prefix.
-	base := strings.TrimSuffix(c.advanced.ManagementURL, "/v0/management")
+	base := strings.TrimSuffix(c.advanced.ManagementURL, "/v8/management")
 	var resp struct {
 		Data []upstreamModel `json:"data"`
 	}
@@ -198,7 +196,7 @@ func (p *authPlan) UnmarshalJSON(raw []byte) error {
 
 // flexInt decodes an integer the host may write as a number or a numeric
 // string. An unusable value decodes as unset instead of failing the whole
-// auth-files list.
+// credentials list.
 type flexInt struct {
 	value int64
 	set   bool
@@ -231,13 +229,11 @@ func (c pluginConfig) fetchRoutingStrategy(ctx context.Context) string {
 	if key == "" {
 		return routingRoundRobin
 	}
-	var resp struct {
-		Strategy string `json:"strategy"`
-	}
-	if err := getJSON(ctx, c.advanced.ManagementURL+"/routing/strategy", key, &resp); err != nil {
+	var strategy string
+	if err := getJSON(ctx, c.advanced.ManagementURL+"/config/routing/strategy", key, &strategy); err != nil {
 		return routingRoundRobin
 	}
-	return normalizeRoutingStrategy(resp.Strategy)
+	return normalizeRoutingStrategy(strategy)
 }
 
 func (c pluginConfig) fetchAuthFiles(ctx context.Context) ([]authFile, error) {
@@ -246,7 +242,7 @@ func (c pluginConfig) fetchAuthFiles(ctx context.Context) ([]authFile, error) {
 		return nil, fmt.Errorf("management key is not configured")
 	}
 	var resp authFilesResponse
-	if err := getJSON(ctx, c.advanced.ManagementURL+"/auth-files", key, &resp); err != nil {
+	if err := getJSON(ctx, c.advanced.ManagementURL+"/credentials", key, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Files, nil
@@ -273,7 +269,7 @@ func (c pluginConfig) managementAPICall(ctx context.Context, req apiCallRequest)
 		return apiCallResponse{}, fmt.Errorf("management key is not configured")
 	}
 	var resp apiCallResponse
-	if err := postJSON(ctx, c.advanced.ManagementURL+"/api-call", key, req, &resp); err != nil {
+	if err := postJSON(ctx, c.advanced.ManagementURL+"/requests/api-call", key, req, &resp); err != nil {
 		return apiCallResponse{}, err
 	}
 	return resp, nil
@@ -285,7 +281,7 @@ func (c pluginConfig) cpaVersion(ctx context.Context) (string, error) {
 	if key == "" {
 		return "", fmt.Errorf("management key is not configured")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.advanced.ManagementURL+"/latest-version", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.advanced.ManagementURL+"/server/latest-version", nil)
 	if err != nil {
 		return "", err
 	}

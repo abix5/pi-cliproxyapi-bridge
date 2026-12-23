@@ -195,15 +195,15 @@ func usageServer(t *testing.T, body string) (pluginConfig, *fakeManagement) {
 	t.Helper()
 	fake := newFakeManagement(t, http.StatusOK, body)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v0/management/auth-files", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v8/management/credentials", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(authFilesResponse{Files: []authFile{{AuthIndex: "xai-1", Provider: "xai"}}})
 	})
-	mux.Handle("/v0/management/api-call", fake.server.Config.Handler)
+	mux.Handle("/v8/management/requests/api-call", fake.server.Config.Handler)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
 	cfg := fake.config(t, "")
-	cfg.advanced.ManagementURL = server.URL + "/v0/management"
+	cfg.advanced.ManagementURL = server.URL + "/v8/management"
 
 	installState(t, cfg)
 	return cfg, fake
