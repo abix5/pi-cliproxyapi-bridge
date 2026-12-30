@@ -46,6 +46,9 @@ type usageMetadata struct {
 
 	routing routingSnapshot
 	weekly  map[string]quotaGroup
+	// nativeKeys are the Codex and Claude native API key rows, attached at
+	// serve time for contract v2 only.
+	nativeKeys []usageAccount
 }
 
 type clientIdentity struct {
@@ -247,6 +250,13 @@ func buildUsage(parent context.Context, cfg pluginConfig) (usageDocument, error)
 	paceStore.prune(time.Now(), cfg.paceLookback())
 	doc.routing = routing
 	doc.weekly = fetchWeeklyQuotas(parent, cfg, weeklyFiles)
+	existing := make(map[string]bool, len(files))
+	for _, file := range files {
+		if index := strings.TrimSpace(file.AuthIndex); index != "" {
+			existing[index] = true
+		}
+	}
+	doc.nativeKeys = fetchNativeKeys(parent, cfg, existing)
 	return doc, nil
 }
 
