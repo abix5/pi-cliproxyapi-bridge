@@ -59,6 +59,10 @@ func weeklyHost(t *testing.T, files []authFile, call func(context.Context, apiCa
 			return authFilesResponse{Files: files}, nil
 		case "GET /v0/management/routing/strategy":
 			return json.RawMessage(`{"strategy":"fill-first"}`), nil
+		case "GET /v0/management/codex-api-key":
+			return json.RawMessage(`{"codex-api-key":[]}`), nil
+		case "GET /v0/management/claude-api-key":
+			return json.RawMessage(`{"claude-api-key":[]}`), nil
 		case "POST /v0/management/api-call":
 			var req apiCallRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

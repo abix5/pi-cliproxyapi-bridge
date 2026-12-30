@@ -296,6 +296,30 @@ A model-scoped window becomes a group id derived from its name
 flat fields are still read when the array is absent. A window the account does
 not have carries a null percent and is omitted rather than reported as full.
 
+### Native API key connections (v2 only)
+
+API keys configured in `config.yaml` for the Codex or Claude protocol have no
+credential file, so contract v2 lists each one as its own account row. These
+rows use the provider names `codex-api-key` and `claude-api-key` (never `codex`
+or `claude`, so clients keep the login pool separate), carry `supported: false`
+and an empty `groups` list, and appear after the credential rows in
+configuration order. They have no quota, `routing`, `priority`, `weight`,
+`planType` or `tokens`, and do not change the routing shares or other
+index-based data of the credential rows. Contract v1 is unchanged.
+
+The bridge reads the lists from the management API: `/config/api-keys/codex`
+and `/config/api-keys/claude` when the configured management URL ends with
+`/v8/management`, otherwise `/codex-api-key` and `/claude-api-key`. Each list
+has its own one-second deadline within a two-second budget and the reads run
+sequentially after the quota reads, so a missing or slow management reply
+leaves only that list's rows out without failing the document. The row label is
+the group name (the `prefix` on the older API), masked when it contains `@`,
+with `name#1`, `name#2` when a group has several keys. A key whose effective
+`excluded-models` contains `*` is reported with `status: "disabled"` and
+`disabled: true`, matching the host's native-key disable switch. These rows
+never trigger a provider request, and raw keys, base URLs and headers are never
+decoded or published.
+
 ### Supported providers
 
 | Provider | Windows |
@@ -307,7 +331,8 @@ not have carries a null percent and is omitted rather than reported as full.
 | `xai` | `seven-day` ("7d Weekly") |
 
 Other providers are listed with `supported: false` and in
-`unsupportedProviders`.
+`unsupportedProviders`. Native Codex and Claude key connections are listed the
+same way in contract v2 only, under `codex-api-key` and `claude-api-key`.
 
 ### xAI (Grok) quota
 

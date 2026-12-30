@@ -62,6 +62,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -534,7 +535,7 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 	}
 
 	// Waiters share the base and optional phases, plus a margin for assembly.
-	ctx, cancel := context.WithTimeout(context.Background(), baseQuotaBudget+weeklyBudget+time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), baseQuotaBudget+weeklyBudget+nativeKeysBudget+time.Second)
 	defer cancel()
 
 	// Concurrent misses share one build; each caller then attaches its own
@@ -606,6 +607,20 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 		}
 	}
 	attachRouting(&doc, extras.routing, time.Now(), extras.model)
+	if len(extras.nativeKeys) > 0 {
+		doc.Accounts = append(doc.Accounts, extras.nativeKeys...)
+		seen := make(map[string]bool, len(doc.Unsupported))
+		for _, provider := range doc.Unsupported {
+			seen[provider] = true
+		}
+		for _, row := range extras.nativeKeys {
+			if !seen[row.Provider] {
+				seen[row.Provider] = true
+				doc.Unsupported = append(doc.Unsupported, row.Provider)
+			}
+		}
+		sort.Strings(doc.Unsupported)
+	}
 	doc.Session = extras.session
 
 	patched, err := json.Marshal(doc)
